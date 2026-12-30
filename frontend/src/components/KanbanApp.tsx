@@ -1,28 +1,65 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { KanbanBoard } from "@/components/KanbanBoard";
+import { ApiError, getCurrentUser, login, logout } from "@/lib/api";
 
 export const KanbanApp = () => {
   const [isSignedIn, setIsSignedIn] = useState(false);
+  const [isCheckingSession, setIsCheckingSession] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  useEffect(() => {
+    let isCurrent = true;
+    getCurrentUser()
+      .then(() => {
+        if (isCurrent) {
+          setIsSignedIn(true);
+          setError("");
+        }
+      })
+      .catch((requestError: unknown) => {
+        if (!isCurrent) {
+          return;
+        }
+        if (!(requestError instanceof ApiError && requestError.status === 401)) {
+          setError("Unable to check your sign-in session. Please try again.");
+        }
+      })
+      .finally(() => {
+        if (isCurrent) {
+          setIsCheckingSession(false);
+        }
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, []);
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-
-    if (username === "user" && password === "password") {
+    setIsSubmitting(true);
+    setError("");
+    try {
+      await login(username, password);
       setPassword("");
-      setError("");
       setIsSignedIn(true);
-      return;
+    } catch (requestError) {
+      setError(
+        requestError instanceof ApiError && requestError.status === 401
+          ? "Invalid username or password."
+          : "Unable to sign in. Please try again."
+      );
+    } finally {
+      setIsSubmitting(false);
     }
-
-    setError("Invalid username or password.");
   };
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
+    await logout();
     setUsername("");
     setPassword("");
     setError("");
@@ -31,6 +68,16 @@ export const KanbanApp = () => {
 
   if (isSignedIn) {
     return <KanbanBoard onSignOut={handleSignOut} />;
+  }
+
+  if (isCheckingSession) {
+    return (
+      <main className="flex min-h-screen items-center justify-center">
+        <p role="status" className="text-sm text-[var(--gray-text)]">
+          Checking sign-in session...
+        </p>
+      </main>
+    );
   }
 
   return (
@@ -102,9 +149,10 @@ export const KanbanApp = () => {
 
           <button
             type="submit"
+            disabled={isSubmitting}
             className="w-full rounded-full bg-[var(--secondary-purple)] px-5 py-3 text-sm font-semibold text-white transition hover:brightness-110"
           >
-            Sign in
+            {isSubmitting ? "Signing in..." : "Sign in"}
           </button>
         </form>
       </main>
