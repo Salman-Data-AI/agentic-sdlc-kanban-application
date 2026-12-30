@@ -1,6 +1,7 @@
 import clsx from "clsx";
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { useState } from "react";
 import type { Card, Column } from "@/lib/kanban";
 import { KanbanCard } from "@/components/KanbanCard";
 import { NewCardForm } from "@/components/NewCardForm";
@@ -8,9 +9,14 @@ import { NewCardForm } from "@/components/NewCardForm";
 type KanbanColumnProps = {
   column: Column;
   cards: Card[];
-  onRename: (columnId: string, title: string) => void;
-  onAddCard: (columnId: string, title: string, details: string) => void;
-  onDeleteCard: (columnId: string, cardId: string) => void;
+  onRename: (columnId: string, title: string) => Promise<boolean>;
+  onAddCard: (
+    columnId: string,
+    title: string,
+    details: string
+  ) => Promise<boolean>;
+  onDeleteCard: (cardId: string) => Promise<boolean>;
+  isSaving: boolean;
 };
 
 export const KanbanColumn = ({
@@ -19,8 +25,24 @@ export const KanbanColumn = ({
   onRename,
   onAddCard,
   onDeleteCard,
+  isSaving,
 }: KanbanColumnProps) => {
-  const { setNodeRef, isOver } = useDroppable({ id: column.id });
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+
+  const { setNodeRef, isOver } = useDroppable({
+    id: column.id,
+    disabled: isSaving,
+  });
+
+  const saveTitle = async () => {
+    const title = (titleDraft ?? column.title).trim();
+    if (!title || title === column.title) {
+      setTitleDraft(null);
+      return;
+    }
+    await onRename(column.id, title);
+    setTitleDraft(null);
+  };
 
   return (
     <section
@@ -40,8 +62,15 @@ export const KanbanColumn = ({
             </span>
           </div>
           <input
-            value={column.title}
-            onChange={(event) => onRename(column.id, event.target.value)}
+            value={titleDraft ?? column.title}
+            onChange={(event) => setTitleDraft(event.target.value)}
+            onBlur={() => void saveTitle()}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.currentTarget.blur();
+              }
+            }}
+            disabled={isSaving}
             className="mt-3 w-full bg-transparent font-display text-lg font-semibold text-[var(--navy-dark)] outline-none"
             aria-label="Column title"
           />
@@ -53,7 +82,8 @@ export const KanbanColumn = ({
             <KanbanCard
               key={card.id}
               card={card}
-              onDelete={(cardId) => onDeleteCard(column.id, cardId)}
+              onDelete={onDeleteCard}
+              disabled={isSaving}
             />
           ))}
         </SortableContext>
@@ -65,6 +95,7 @@ export const KanbanColumn = ({
       </div>
       <NewCardForm
         onAdd={(title, details) => onAddCard(column.id, title, details)}
+        disabled={isSaving}
       />
     </section>
   );

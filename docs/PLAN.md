@@ -166,27 +166,29 @@ is outside this part's scope.
 four Playwright tests against the Docker-served production site passed. Browser
 coverage includes signed-out default, rejection of invalid credentials,
 successful sign-in, sign-out, reload returning to sign-in, and absence of the
-password from browser storage. Five backend regression tests also pass.
+password from browser storage. Five backend regression tests also pass. The
+reload-to-sign-in behavior describes this frontend-only phase; Part 7 replaces
+it with the backend-owned session, which survives a reload.
 
 ## Part 5: Database schema proposal and approval
 
-- [ ] Propose a JSON schema in `docs/kanban-schema.json` for users, each user's
+- [x] Propose a JSON schema in `docs/kanban-schema.json` for users, each user's
   single board, the fixed ordered columns with editable names, and cards with
   their content and column/order.
-- [ ] Document the SQLite approach, schema relationships, initialization
+- [x] Document the SQLite approach, schema relationships, initialization
   behavior, and persistence location in `docs/DATABASE.md`.
-- [ ] Ensure the proposal supports multiple users without adding multiple
+- [x] Ensure the proposal supports multiple users without adding multiple
   boards per user or unrelated product features.
-- [ ] Present the JSON schema and database approach to the user and obtain
+- [x] Present the JSON schema and database approach to the user and obtain
   explicit approval before implementing database code.
 
 **Tests and verification**
 
-- [ ] Validate the JSON file parses and conforms to the schema format chosen
+- [x] Validate the JSON file parses and conforms to the schema format chosen
   in the proposal.
-- [ ] Review that the proposal represents all frontend board operations:
+- [x] Review that the proposal represents all frontend board operations:
   rename columns, create/edit/delete cards, and move/reorder cards.
-- [ ] Review that user-to-board cardinality is one-to-one and column ordering
+- [x] Review that user-to-board cardinality is one-to-one and column ordering
   and card placement are representable.
 
 **Success criteria**
@@ -194,32 +196,34 @@ password from browser storage. Five backend regression tests also pass.
 - The schema and database approach are recorded in `docs/`.
 - No database implementation begins until the user approves the proposal.
 
+**Status:** Approved by the user before Part 6 implementation.
+
 ## Part 6: Backend board and session APIs
 
-- [ ] Implement the approved SQLite schema and create/initialize the database
+- [x] Implement the approved SQLite schema and create/initialize the database
   automatically when it does not exist.
-- [ ] Store the database on the persistent Docker volume configured in Part 2.
-- [ ] Implement backend-owned login and logout/session handling for the MVP
+- [x] Store the database on the persistent Docker volume configured in Part 2.
+- [x] Implement backend-owned login and logout/session handling for the MVP
   credentials. Resolve the current user on the server; do not trust a
   user-supplied ID to authorize board access.
-- [ ] Implement API operations to read and update the signed-in user's board,
+- [x] Implement API operations to read and update the signed-in user's board,
   including column renames and card create, edit, delete, move, and reorder.
-- [ ] Validate request data and return clear client errors for invalid input
+- [x] Validate request data and return clear client errors for invalid input
   and unauthorized requests.
-- [ ] Seed a new user's board with the existing demo board content on initial
+- [x] Seed a new user's board with the existing demo board content on initial
   creation, without resetting an existing board.
 
 **Tests and verification**
 
-- [ ] Backend unit tests cover first-run database creation, repeat startup,
+- [x] Backend unit tests cover first-run database creation, repeat startup,
   user/board association, and persistence across database connections.
-- [ ] API tests cover login success/failure, logout, unauthenticated access,
+- [x] API tests cover login success/failure, logout, unauthenticated access,
   and board isolation between users.
-- [ ] API tests cover board reads and each supported board mutation, including
+- [x] API tests cover board reads and each supported board mutation, including
   invalid identifiers and malformed input.
-- [ ] Run backend lint/type checks if configured, and the full backend test
+- [x] Run backend lint/type checks if configured, and the full backend test
   suite against a temporary test database.
-- [ ] Verify the deployed container retains board data across container
+- [x] Verify the deployed container retains board data across container
   restarts when its volume is retained.
 
 **Success criteria**
@@ -229,29 +233,36 @@ password from browser storage. Five backend regression tests also pass.
 - A signed-in user can access only their own board.
 - Backend tests and persistence smoke tests pass.
 
+**Implementation and verification:** SQLite is initialized automatically,
+and the retained Docker volume stores the board. The backend has signed
+session routes and authenticated board read/mutation routes; API authorization
+uses the session user. The full backend suite passed (12 tests), and the
+container retained the board across a restart with its volume intact.
+
 ## Part 7: Connect the frontend to the backend
 
-- [ ] Replace frontend-only authentication with the Part 6 backend session
+- [x] Replace frontend-only authentication with the Part 6 backend session
   flow.
-- [ ] Load the signed-in user's board from the API and display loading and
+- [x] Load the signed-in user's board from the API and display loading and
   error states without silently substituting demo data.
-- [ ] Send column rename, card create/edit/delete, and drag-and-drop move/order
+- [x] Send column rename, card creation/deletion, and drag-and-drop move/order
   changes to the API.
+- [ ] Send card edits to the API.
 - [ ] Add a card-editing interaction to the frontend; the current demo supports
   card creation, movement, and removal but not editing.
-- [ ] Keep the UI consistent with confirmed server state and show actionable
+- [x] Keep the UI consistent with confirmed server state and show actionable
   feedback when a save fails.
-- [ ] Keep the frontend build statically exportable; use same-origin API
+- [x] Keep the frontend build statically exportable; use same-origin API
   requests to the FastAPI service.
 
 **Tests and verification**
 
-- [ ] Frontend unit tests cover API-backed loading, mutations, errors, and
+- [x] Frontend unit tests cover API-backed loading, mutations, errors, and
   authentication transitions using mocked HTTP responses.
-- [ ] Integration/browser tests run frontend and backend together and cover
+- [x] Integration/browser tests run frontend and backend together and cover
   sign-in, board loading, rename, card operations, drag-and-drop, sign-out,
   and persistence after reload.
-- [ ] Run frontend lint, unit tests, production export, backend tests, and
+- [x] Run frontend lint, unit tests, production export, backend tests, and
   Docker-based integration tests.
 
 **Success criteria**
@@ -260,6 +271,24 @@ password from browser storage. Five backend regression tests also pass.
   restarting the app does not lose saved changes.
 - Failed requests are visible to the user and do not appear as successful
   saves.
+
+**Bug reproduced and resolved:** Before this integration, signing in only
+changed frontend state, and `KanbanBoard` initialized from the hard-coded demo
+board. Adding or moving a card changed only local React state; signing out
+unmounted the board and discarded those changes. The frontend now checks the
+backend session, loads the signed-in user's board from the API, and sends
+mutations to FastAPI. Successful responses replace the displayed board with
+the server-confirmed snapshot; failures remain visible and unsaved card input
+is retained. Column title edits are submitted on blur or Enter instead of
+sending one request per keystroke, and board controls are disabled while a
+mutation is pending.
+
+**Verification:** Nine frontend unit tests passed; the mocked Playwright suite
+passed (five tests). The live Docker browser test created a card, moved a card,
+renamed a column, reloaded, signed out, and signed in again; each change
+remained present. The live test cleanup restored the seeded eight-card board.
+Backend tests (12), frontend lint and TypeScript checks, and the production
+Docker build passed. Card editing UI and frontend wiring remain pending above.
 
 ## Part 8: OpenRouter connectivity
 

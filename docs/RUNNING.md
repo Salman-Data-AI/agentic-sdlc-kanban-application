@@ -25,16 +25,27 @@ is retained.
 
 ## Check the scaffold
 
-- Open `http://localhost:8000/` to see the sample page.
-- The page fetches `http://localhost:8000/api/hello`.
+- Open `http://localhost:8000/` to see Kanban Studio.
 - `http://localhost:8000/api/health` returns the service health response.
+- Sign in with `user` / `password`. FastAPI owns the signed session cookie and
+  exposes `/api/auth/login`, `/api/auth/logout`, and `/api/auth/me`.
+- The authenticated `/api/board` API reads and updates the signed-in user's
+  one board. The browser sends same-origin requests; user identity comes from
+  the server session, not from browser-supplied user IDs.
+- Column renames, card creation, deletion, and drag-and-drop ordering are
+  saved to SQLite and loaded again after a reload or signing out and back in.
+- SQLite data is stored in the retained Docker volume at
+  `/data/kanban.sqlite3`.
+- If `SESSION_SECRET` is unset, a container restart invalidates the session
+  cookie, so sign in again; the board data remains in the retained volume.
 
 The Docker image statically builds the Next.js frontend and serves it from
-FastAPI at `/`. To run the Playwright suite against the running container,
-start it with the Windows script above, then run this from `frontend/`:
+FastAPI at `/`. Most Playwright tests use a mocked API. To run the persistence
+integration test against the running container, start it with the Windows
+script above, then run this from `frontend/`:
 
 ```powershell
 $env:PLAYWRIGHT_BASE_URL = "http://127.0.0.1:8000"
-npm run test:e2e
+npm run test:e2e -- tests/persistence.live.spec.ts
 Remove-Item Env:PLAYWRIGHT_BASE_URL
 ```

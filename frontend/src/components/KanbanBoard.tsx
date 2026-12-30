@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -13,15 +13,49 @@ import {
 } from "@dnd-kit/core";
 import { KanbanColumn } from "@/components/KanbanColumn";
 import { KanbanCardPreview } from "@/components/KanbanCardPreview";
-import { createId, initialData, moveCard, type BoardData } from "@/lib/kanban";
+import { ApiError, createCard, deleteCard, getBoard, moveCard as moveCardRequest, renameColumn } from "@/lib/api";
+import { moveCard, type BoardData } from "@/lib/kanban";
 
 type KanbanBoardProps = {
-  onSignOut?: () => void;
+  onSignOut?: () => Promise<void>;
 };
 
 export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
-  const [board, setBoard] = useState<BoardData>(() => initialData);
+  const [board, setBoard] = useState<BoardData | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [reloadCount, setReloadCount] = useState(0);
+  const [error, setError] = useState("");
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let isCurrent = true;
+    setIsLoading(true);
+    getBoard()
+      .then((savedBoard) => {
+        if (isCurrent) {
+          setBoard(savedBoard);
+          setError("");
+        }
+      })
+      .catch((requestError: unknown) => {
+        if (isCurrent) {
+          setError(
+            requestError instanceof ApiError
+              ? requestError.message
+              : "Unable to load your board. Please try again."
+          );
+        }
+      })
+      .finally(() => {
+        if (isCurrent) {
+          setIsLoading(false);
+        }
+      });
+    return () => {
+      isCurrent = false;
+    };
+  }, [reloadCount]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -29,71 +63,120 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
     })
   );
 
-  const cardsById = useMemo(() => board.cards, [board.cards]);
+  const updateBoard = async (
+    save: () => Promise<BoardData>
+  ): Promise<boolean> => {
+    if (isSaving) {
+      return false;
+    }
+    setIsSaving(true);
+    setError("");
+    try {
+      setBoard(await save());
+      return true;
+    } catch (requestError) {
+      setError(
+        requestError instanceof ApiError
+          ? requestError.message
+          : "Unable to save your change. Please try again."
+      );
+      return false;
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
   const handleDragStart = (event: DragStartEvent) => {
-    setActiveCardId(event.active.id as string);
+    setActiveCardId(String(event.active.id));
   };
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
     setActiveCardId(null);
 
-    if (!over || active.id === over.id) {
+    if (!board || !over || active.id === over.id) {
       return;
     }
 
-    setBoard((prev) => ({
-      ...prev,
-      columns: moveCard(prev.columns, active.id as string, over.id as string),
-    }));
+    const cardId = String(active.id);
+    const reorderedColumns = moveCard(
+      board.columns,
+      cardId,
+      String(over.id)
+    );
+    if (reorderedColumns === board.columns) {
+      return;
+    }
+    const destination = reorderedColumns.find((column) =>
+      column.cardIds.includes(cardId)
+    );
+    if (!destination) {
+      return;
+    }
+    const position = destination.cardIds.indexOf(cardId);
+    void updateBoard(() =>
+      moveCardRequest(cardId, destination.id, position)
+    );
   };
 
-  const handleRenameColumn = (columnId: string, title: string) => {
-    setBoard((prev) => ({
-      ...prev,
-      columns: prev.columns.map((column) =>
-        column.id === columnId ? { ...column, title } : column
-      ),
-    }));
+  const handleRenameColumn = (columnId: string, title: string) =>
+    updateBoard(() => renameColumn(columnId, title));
+
+  const handleAddCard = (columnId: string, title: string, details: string) =>
+    updateBoard(() =>
+      createCard(columnId, title, details || "No details yet.")
+    );
+
+  const handleDeleteCard = (cardId: string) =>
+    updateBoard(() => deleteCard(cardId));
+
+  const handleSignOut = async () => {
+    try {
+      await onSignOut?.();
+    } catch (requestError) {
+      setError(
+        requestError instanceof ApiError
+          ? requestError.message
+          : "Unable to sign out. Please try again."
+      );
+    }
   };
 
-  const handleAddCard = (columnId: string, title: string, details: string) => {
-    const id = createId("card");
-    setBoard((prev) => ({
-      ...prev,
-      cards: {
-        ...prev.cards,
-        [id]: { id, title, details: details || "No details yet." },
-      },
-      columns: prev.columns.map((column) =>
-        column.id === columnId
-          ? { ...column, cardIds: [...column.cardIds, id] }
-          : column
-      ),
-    }));
-  };
+  if (!board) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center gap-4 px-6">
+        {isLoading ? (
+          <p role="status" className="text-sm text-[var(--gray-text)]">
+            Loading your board...
+          </p>
+        ) : (
+          <>
+            <p role="alert" className="text-sm font-medium text-red-700">
+              {error}
+            </p>
+            <button
+              type="button"
+              onClick={() => setReloadCount((count) => count + 1)}
+              className="rounded-full border border-[var(--stroke)] px-4 py-2 text-sm font-semibold text-[var(--navy-dark)]"
+            >
+              Retry
+            </button>
+          </>
+        )}
+        {onSignOut && (
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="rounded-full border border-[var(--stroke)] px-4 py-2 text-sm font-semibold text-[var(--navy-dark)]"
+          >
+            Sign out
+          </button>
+        )}
+      </main>
+    );
+  }
 
-  const handleDeleteCard = (columnId: string, cardId: string) => {
-    setBoard((prev) => {
-      return {
-        ...prev,
-        cards: Object.fromEntries(
-          Object.entries(prev.cards).filter(([id]) => id !== cardId)
-        ),
-        columns: prev.columns.map((column) =>
-          column.id === columnId
-            ? {
-                ...column,
-                cardIds: column.cardIds.filter((id) => id !== cardId),
-              }
-            : column
-        ),
-      };
-    });
-  };
-
-  const activeCard = activeCardId ? cardsById[activeCardId] : null;
+  const activeCard = activeCardId ? board.cards[activeCardId] : null;
 
   return (
     <div className="relative overflow-hidden">
@@ -127,7 +210,8 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
               {onSignOut && (
                 <button
                   type="button"
-                  onClick={onSignOut}
+                  onClick={handleSignOut}
+                  disabled={isSaving}
                   className="rounded-full border border-[var(--stroke)] px-4 py-2 text-sm font-semibold text-[var(--navy-dark)] transition hover:border-[var(--primary-blue)] hover:text-[var(--primary-blue)]"
                 >
                   Sign out
@@ -148,6 +232,17 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
           </div>
         </header>
 
+        {error && (
+          <p role="alert" className="text-sm font-medium text-red-700">
+            {error}
+          </p>
+        )}
+        {isSaving && (
+          <p role="status" className="text-sm text-[var(--gray-text)]">
+            Saving...
+          </p>
+        )}
+
         <DndContext
           sensors={sensors}
           collisionDetection={closestCorners}
@@ -163,6 +258,7 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
                 onRename={handleRenameColumn}
                 onAddCard={handleAddCard}
                 onDeleteCard={handleDeleteCard}
+                isSaving={isSaving}
               />
             ))}
           </section>
