@@ -16,6 +16,11 @@ type KanbanColumnProps = {
     details: string
   ) => Promise<boolean>;
   onDeleteCard: (cardId: string) => Promise<boolean>;
+  onEditCard: (
+    cardId: string,
+    title: string,
+    details: string
+  ) => Promise<boolean>;
   isSaving: boolean;
 };
 
@@ -25,6 +30,7 @@ export const KanbanColumn = ({
   onRename,
   onAddCard,
   onDeleteCard,
+  onEditCard,
   isSaving,
 }: KanbanColumnProps) => {
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
@@ -83,6 +89,7 @@ export const KanbanColumn = ({
               key={card.id}
               card={card}
               onDelete={onDeleteCard}
+              onEdit={onEditCard}
               disabled={isSaving}
             />
           ))}

@@ -247,9 +247,8 @@ container retained the board across a restart with its volume intact.
   error states without silently substituting demo data.
 - [x] Send column rename, card creation/deletion, and drag-and-drop move/order
   changes to the API.
-- [ ] Send card edits to the API.
-- [ ] Add a card-editing interaction to the frontend; the current demo supports
-  card creation, movement, and removal but not editing.
+- [x] Send card edits to the API.
+- [x] Add a card-editing interaction for a card's title and details.
 - [x] Keep the UI consistent with confirmed server state and show actionable
   feedback when a save fails.
 - [x] Keep the frontend build statically exportable; use same-origin API
@@ -257,11 +256,11 @@ container retained the board across a restart with its volume intact.
 
 **Tests and verification**
 
-- [x] Frontend unit tests cover API-backed loading, mutations, errors, and
-  authentication transitions using mocked HTTP responses.
+- [x] Frontend unit tests cover API-backed loading, mutations including card
+  edits, errors, and authentication transitions using mocked HTTP responses.
 - [x] Integration/browser tests run frontend and backend together and cover
-  sign-in, board loading, rename, card operations, drag-and-drop, sign-out,
-  and persistence after reload.
+  sign-in, board loading, rename, card operations including edits,
+  drag-and-drop, sign-out, and persistence after reload.
 - [x] Run frontend lint, unit tests, production export, backend tests, and
   Docker-based integration tests.
 
@@ -283,32 +282,50 @@ is retained. Column title edits are submitted on blur or Enter instead of
 sending one request per keystroke, and board controls are disabled while a
 mutation is pending.
 
-**Verification:** Nine frontend unit tests passed; the mocked Playwright suite
-passed (five tests). The live Docker browser test created a card, moved a card,
-renamed a column, reloaded, signed out, and signed in again; each change
-remained present. The live test cleanup restored the seeded eight-card board.
-Backend tests (12), frontend lint and TypeScript checks, and the production
-Docker build passed. Card editing UI and frontend wiring remain pending above.
+**Verification:** Eleven frontend unit tests passed; the mocked Playwright
+suite passed (six tests). The live Docker browser test created and edited a
+card, moved a card, renamed a column, reloaded, signed out, and signed in again;
+each change remained present. The live test cleanup restored the board.
+Frontend lint, the TypeScript-checked static export build, and the production
+Docker build passed. Backend regression tests (12) passed in Part 6.
 
 ## Part 8: OpenRouter connectivity
 
-- [ ] Add a backend-only OpenRouter client using `OPENROUTER_API_KEY` from the
+- [x] Add a backend-only OpenRouter client using `OPENROUTER_API_KEY` from the
   runtime environment and the model `openai/gpt-oss-120b`.
-- [ ] Confirm the model and OpenRouter support the structured-output mechanism
+- [x] Confirm the model and OpenRouter support the structured-output mechanism
   planned for Part 9 before relying on it.
-- [ ] Keep network calls and credentials out of frontend code and responses.
-- [ ] Add a minimal backend AI connectivity operation for the requested `2+2`
+- [x] Keep network calls and credentials out of frontend code and responses.
+- [x] Add a minimal backend AI connectivity operation for the requested `2+2`
   check; keep it separate from board-changing chat behavior.
 
 **Tests and verification**
 
-- [ ] Unit tests mock the OpenRouter response and cover success, provider
-  errors, timeouts, and missing-key configuration without requiring network
-  access.
-- [ ] With a valid local key, manually call the connectivity operation and
+- [x] Unit tests mock the OpenRouter response and cover success, provider
+  errors, transport failures, truncation, timeouts, and missing-key
+  configuration without requiring network access.
+- [x] With a valid local key, manually call the connectivity operation and
   verify the model returns the answer `4`.
-- [ ] Check container logs, responses, and built frontend assets for accidental
+- [x] Check container logs, responses, and built frontend assets for accidental
   API key exposure.
+
+**Root cause and fix:** The model used all 32 completion tokens for reasoning;
+OpenRouter returned HTTP 200 with `finish_reason: "length"` and no answer
+content. The client now requests low reasoning effort and 512 completion
+tokens, and reports truncated responses explicitly.
+
+**Verification:** Backend tests passed (23). The Docker connectivity route
+returned the exact answer `4` with the recharged account. The runtime key was
+present without being printed; the container logs, API response, and exported
+frontend assets contained no key.
+
+**Structured-output compatibility:** OpenRouter's live endpoint metadata lists
+`structured_outputs` and `response_format` for multiple providers serving
+`openai/gpt-oss-120b`. Because support is endpoint-specific, Part 9 must include
+`response_format` and set `provider.require_parameters` to `true` when it
+depends on structured output. See the [OpenRouter structured outputs
+guide](https://openrouter.ai/docs/guides/features/structured-outputs) and the
+[model endpoint metadata](https://openrouter.ai/api/v1/models/openai/gpt-oss-120b/endpoints).
 
 **Success criteria**
 
@@ -318,29 +335,29 @@ Docker build passed. Card editing UI and frontend wiring remain pending above.
 
 ## Part 9: Board-aware structured AI responses
 
-- [ ] Define and document the structured response contract: a user-facing
+- [x] Define and document the structured response contract: a user-facing
   answer and an optional, validated set of board changes for card create,
-  edit, and move operations.
-- [ ] Send the current user's board, question, and conversation history to the
+  edit, and move operations in [AI-RESPONSE.md](./AI-RESPONSE.md).
+- [x] Send the current user's board, question, and conversation history to the
   backend AI call for each chat request.
-- [ ] Validate model output on the server before applying changes; reject
+- [x] Validate model output on the server before applying changes; reject
   malformed or unsupported operations without partially applying the update.
-- [ ] Apply valid changes only to the current user's board and return the
+- [x] Apply valid changes only to the current user's board and return the
   answer plus the resulting board state.
-- [ ] Keep board-changing operations within the stated AI card-management
+- [x] Keep board-changing operations within the stated AI card-management
   scope; do not allow the model to choose a user or access another user's
   board.
 
 **Tests and verification**
 
-- [ ] Backend tests mock valid answers with no changes, each supported card
+- [x] Backend tests mock valid answers with no changes, each supported card
   change, multiple changes, malformed output, invalid references, provider
   failure, and unauthorized access.
-- [ ] Verify invalid or partially invalid model output does not mutate the
+- [x] Verify invalid or partially invalid model output does not mutate the
   board.
-- [ ] Verify the request includes the current board and supplied conversation
+- [x] Verify the request includes the current board and supplied conversation
   history, and never includes another user's data.
-- [ ] Run backend tests and an end-to-end mocked AI request through the
+- [x] Run backend tests and an end-to-end mocked AI request through the
   container.
 
 **Success criteria**
@@ -350,28 +367,35 @@ Docker build passed. Card editing UI and frontend wiring remain pending above.
 - Board state remains unchanged when AI output is invalid or the provider
   fails.
 
+**Verification:** All 34 backend tests passed in the rebuilt Docker image,
+including mocked chat requests, board isolation, multi-operation changes,
+invalid-output atomicity, provider failures, and unauthenticated access. The
+running container returned `{"status":"ok"}` from `/api/health`; an
+unauthenticated chat request returned HTTP 401. The AI response contract is
+documented in [AI-RESPONSE.md](./AI-RESPONSE.md).
+
 ## Part 10: AI chat sidebar
 
-- [ ] Add a sidebar chat widget to the board with a message list, input, and
+- [x] Add a sidebar chat widget to the board with a message list, input, and
   submit action consistent with the existing visual style and color palette.
-- [ ] Send the question and conversation history to the Part 9 backend
+- [x] Send the question and conversation history to the Part 9 backend
   endpoint; render the returned user-facing response.
-- [ ] Show request-in-progress and error states, and prevent duplicate sends
+- [x] Show request-in-progress and error states, and prevent duplicate sends
   while a request is pending.
-- [ ] When the response includes board changes, update the displayed board
+- [x] When the response includes board changes, update the displayed board
   from the returned server state without requiring a page reload.
-- [ ] Keep the sidebar usable at the app's supported viewport sizes and avoid
+- [x] Keep the sidebar usable at the app's supported viewport sizes and avoid
   obscuring the board on narrow screens.
 
 **Tests and verification**
 
-- [ ] Frontend unit tests cover message submission, conversation rendering,
+- [x] Frontend unit tests cover message submission, conversation rendering,
   pending/error states, and board refresh after an AI update.
-- [ ] Playwright tests cover a mocked AI response with no board change, one
+- [x] Playwright tests cover a mocked AI response with no board change, one
   with multiple card changes, and a failed request.
-- [ ] Run frontend lint/unit tests, backend tests, production build, and full
+- [x] Run frontend lint/unit tests, backend tests, production build, and full
   container-based browser integration tests.
-- [ ] Perform a manual end-to-end check with a configured OpenRouter key.
+- [x] Perform a manual end-to-end check with a configured OpenRouter key.
 
 **Success criteria**
 
@@ -380,10 +404,44 @@ Docker build passed. Card editing UI and frontend wiring remain pending above.
 - All required automated tests pass and the manual AI-backed flow works in the
   local Docker deployment.
 
+**Verification:** Frontend lint passed; all 14 frontend unit tests passed; the
+static production build passed; all 34 backend tests passed in Docker; and all
+10 mocked Playwright browser tests passed against the Docker-served app. Browser
+coverage includes no-change responses, multiple card changes, provider errors,
+and wide/narrow layouts. The live OpenRouter UI check returned a valid answer
+and left a disposable board unchanged; a separate live create-card request
+also returned a valid structured response and changed only its disposable
+board. Live diagnostics found HTTP 200 responses with `finish_reason=stop`
+that were still malformed: one omitted required JSON fields, while create/move
+responses used incompatible `type`, nested `card`, and `toIndex` fields. The
+system prompt now spells out the exact operation object shapes and gives
+examples for each. The backend retries once when a model response fails
+validation. Replaying the captured incomplete response followed by a live
+retry returned HTTP 200 and left the disposable board unchanged. The question
+and create-card flows pass against the live endpoint.
+
+**Known issue:** The user subsequently saw the same structured-response error.
+Repeated runs of the exact status question returned HTTP 502 for 2 of 4
+attempts; a retry can also fail. The model/provider reliability criterion is
+therefore not met. See [problem.md](./problem.md) for full evidence and the
+unresolved model decision.
+
 ## Completion
 
-- [ ] All parts and their success criteria are complete.
-- [ ] The documented platform scripts and Docker workflow have been exercised
+- [ ] All parts and their success criteria are complete; Part 10's live AI
+  reliability criterion remains unresolved (see [problem.md](./problem.md)).
+- [x] The documented platform scripts and Docker workflow have been exercised
   on the available host platform.
-- [ ] Final verification covers frontend, backend, and container integration;
+- [x] Final verification covers frontend, backend, and container integration;
   remaining platform-specific limitations are reported to the user.
+
+**Final verification:** Frontend lint, 14 frontend unit tests, the static
+production build, 34 backend tests, and all 10 mocked Playwright tests against
+the Docker-served app passed. Live OpenRouter requests succeeded on some
+attempts but failed intermittently on others; the focused retry test passed,
+but the user's subsequent report shows the live issue persists. The main
+Docker app is running and `/api/health` responds successfully.
+
+**Platform note:** Windows scripts and Docker were exercised on this host.
+macOS/Linux script execution was unavailable on Windows; see Part 2 for the
+script review and verification details.

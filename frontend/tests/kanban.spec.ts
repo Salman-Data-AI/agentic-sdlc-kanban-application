@@ -7,6 +7,10 @@ const cloneInitialBoard = (): BoardData =>
 const setupMockApi = async (page: Page) => {
   let isSignedIn = false;
   const board = cloneInitialBoard();
+  let aiChatResponse: { status: number; body: unknown } = {
+    status: 200,
+    body: { answer: "No board changes are needed.", board },
+  };
   let nextCardId = 9;
 
   await page.route("**/api/**", async (route: Route) => {
@@ -43,6 +47,9 @@ const setupMockApi = async (page: Page) => {
     if (!isSignedIn) {
       return json(401, { detail: "Authentication required" });
     }
+    if (path === "/api/ai/chat" && method === "POST") {
+      return json(aiChatResponse.status, aiChatResponse.body);
+    }
     if (path === "/api/board" && method === "GET") {
       return json(200, board);
     }
@@ -75,6 +82,21 @@ const setupMockApi = async (page: Page) => {
       const id = `card-${nextCardId++}`;
       board.cards[id] = { id, ...card };
       column.cardIds.push(id);
+      return json(200, board);
+    }
+
+    const cardMatch = path.match(/^\/api\/board\/cards\/([^/]+)$/);
+    if (cardMatch && method === "PUT") {
+      const cardId = decodeURIComponent(cardMatch[1]);
+      const card = board.cards[cardId];
+      if (!card) {
+        return json(404, { detail: "Card not found" });
+      }
+      const update = request.postDataJSON() as {
+        title: string;
+        details: string;
+      };
+      board.cards[cardId] = { ...card, ...update };
       return json(200, board);
     }
 
@@ -114,6 +136,10 @@ const setupMockApi = async (page: Page) => {
 
     return json(404, { detail: "Not found" });
   });
+
+  return (status: number, body: unknown) => {
+    aiChatResponse = { status, body };
+  };
 };
 
 const signIn = async (page: import("@playwright/test").Page) => {
@@ -123,8 +149,10 @@ const signIn = async (page: import("@playwright/test").Page) => {
   await page.getByRole("button", { name: "Sign in" }).click();
 };
 
+let configureAiChat: (status: number, body: unknown) => void;
+
 test.beforeEach(async ({ page }) => {
-  await setupMockApi(page);
+  configureAiChat = await setupMockApi(page);
 });
 
 test("requires valid credentials to see the board", async ({ page }) => {
@@ -173,10 +201,28 @@ test("adds a card to a column", async ({ page }) => {
   await expect(firstColumn.getByText("Playwright card")).toBeVisible();
 });
 
+test("edits a card and retains the changes after reload", async ({ page }) => {
+  await signIn(page);
+  const card = page.getByTestId("card-card-1");
+  await card.getByRole("button", { name: "Edit Align roadmap themes" }).click();
+  await card.getByLabel("Card title").fill("Updated roadmap");
+  await card.getByLabel("Card details").fill("Updated planning notes.");
+  await card.getByRole("button", { name: "Save changes" }).click();
+
+  await expect(card.getByRole("heading", { name: "Updated roadmap" })).toBeVisible();
+  await expect(card.getByText("Updated planning notes.")).toBeVisible();
+
+  await page.reload();
+  const reloadedCard = page.getByTestId("card-card-1");
+  await expect(reloadedCard.getByRole("heading", { name: "Updated roadmap" })).toBeVisible();
+  await expect(reloadedCard.getByText("Updated planning notes.")).toBeVisible();
+});
+
 test("moves a card between columns", async ({ page }) => {
   await signIn(page);
   const card = page.getByTestId("card-card-1");
   const targetColumn = page.getByTestId("column-col-review");
+  await card.scrollIntoViewIfNeeded();
   const cardBox = await card.boundingBox();
   const columnBox = await targetColumn.boundingBox();
   if (!cardBox || !columnBox) {
@@ -209,7 +255,11 @@ test("keeps new cards and card moves after signing out and back in", async ({
   await expect(backlog.getByText("Persisted card")).toBeVisible();
 
   const card = page.getByTestId("card-card-1");
+  await expect(
+    card.getByRole("button", { name: "Edit Align roadmap themes" })
+  ).toBeEnabled();
   const targetColumn = page.getByTestId("column-col-review");
+  await card.scrollIntoViewIfNeeded();
   const cardBox = await card.boundingBox();
   const columnBox = await targetColumn.boundingBox();
   if (!cardBox || !columnBox) {
@@ -236,4 +286,112 @@ test("keeps new cards and card moves after signing out and back in", async ({
   await expect(
     page.getByTestId("column-col-review").getByTestId("card-card-1")
   ).toBeVisible();
+});
+
+test("shows a mocked AI answer without changing the board", async ({ page }) => {
+  configureAiChat(200, {
+    answer: "There are two cards in Backlog.",
+    board: cloneInitialBoard(),
+  });
+  await signIn(page);
+
+  const input = page.getByRole("textbox", {
+    name: "Message the AI assistant",
+  });
+  await input.fill("How many cards are in Backlog?");
+  await page.getByRole("button", { name: "Send message" }).click();
+
+  await expect(
+    page.getByText("There are two cards in Backlog.")
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("column-col-backlog").getByTestId("card-card-1")
+  ).toBeVisible();
+});
+
+test("renders multiple AI card changes from the returned board", async ({
+  page,
+}) => {
+  const updatedBoard = cloneInitialBoard();
+  updatedBoard.cards["card-1"] = {
+    ...updatedBoard.cards["card-1"],
+    title: "Roadmap refined by AI",
+  };
+  updatedBoard.cards["ai-card"] = {
+    id: "ai-card",
+    title: "Review delivery risks",
+    details: "Identify blockers before release.",
+  };
+  updatedBoard.columns[0].cardIds.push("ai-card");
+  updatedBoard.columns[0].cardIds =
+    updatedBoard.columns[0].cardIds.filter((id) => id !== "card-1");
+  updatedBoard.columns[4].cardIds.splice(1, 0, "card-1");
+  configureAiChat(200, {
+    answer: "I updated the roadmap, added a task, and moved the card.",
+    board: updatedBoard,
+  });
+  await signIn(page);
+
+  await page
+    .getByRole("textbox", { name: "Message the AI assistant" })
+    .fill("Update the roadmap and prepare a delivery risk review.");
+  await page.getByRole("button", { name: "Send message" }).click();
+
+  await expect(
+    page.getByText("I updated the roadmap, added a task, and moved the card.")
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("card-card-1").getByRole("heading", {
+      name: "Roadmap refined by AI",
+    })
+  ).toBeVisible();
+  await expect(page.getByTestId("card-ai-card")).toBeVisible();
+  await expect(
+    page.getByTestId("column-col-done").getByTestId("card-card-1")
+  ).toBeVisible();
+});
+
+test("shows AI request failures without losing the message", async ({ page }) => {
+  configureAiChat(502, { detail: "OpenRouter is unavailable." });
+  await signIn(page);
+
+  const input = page.getByRole("textbox", {
+    name: "Message the AI assistant",
+  });
+  await input.fill("Summarize the board.");
+  await page.getByRole("button", { name: "Send message" }).click();
+
+  await expect(page.getByText("OpenRouter is unavailable.", { exact: true }))
+    .toBeVisible();
+  await expect(input).toHaveValue("Summarize the board.");
+});
+
+test("keeps chat beside the board on wide screens and in flow on narrow screens", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1536, height: 900 });
+  await signIn(page);
+
+  const lastColumn = await page.getByTestId("column-col-done").boundingBox();
+  const wideSidebar = await page
+    .getByRole("complementary", { name: "AI chat" })
+    .boundingBox();
+  if (!lastColumn || !wideSidebar) {
+    throw new Error("Unable to resolve desktop layout coordinates.");
+  }
+  expect(wideSidebar.x).toBeGreaterThan(lastColumn.x + lastColumn.width);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  const firstColumn = await page.getByTestId("column-col-backlog").boundingBox();
+  const sidebar = await page.getByRole("complementary", {
+    name: "AI chat",
+  }).boundingBox();
+  if (!firstColumn || !sidebar) {
+    throw new Error("Unable to resolve mobile layout coordinates.");
+  }
+
+  expect(sidebar.x).toBeGreaterThanOrEqual(0);
+  expect(sidebar.x + sidebar.width).toBeLessThanOrEqual(390);
+  expect(sidebar.y).toBeGreaterThan(firstColumn.y + firstColumn.height);
 });

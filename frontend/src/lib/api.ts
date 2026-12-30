@@ -5,6 +5,16 @@ export type CurrentUser = {
   username: string;
 };
 
+export type AIChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+export type AIChatResponse = {
+  answer: string;
+  board: BoardData;
+};
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -84,6 +94,12 @@ export const deleteCard = (cardId: string) =>
     method: "DELETE",
   });
 
+export const updateCard = (cardId: string, title: string, details: string) =>
+  request<BoardData>(`/api/board/cards/${encodeURIComponent(cardId)}`, {
+    method: "PUT",
+    body: JSON.stringify({ title, details }),
+  });
+
 export const moveCard = (
   cardId: string,
   columnId: string,
@@ -96,3 +112,9 @@ export const moveCard = (
       body: JSON.stringify({ columnId, position }),
     }
   );
+
+export const sendAiChat = (message: string, history: AIChatMessage[]) =>
+  request<AIChatResponse>("/api/ai/chat", {
+    method: "POST",
+    body: JSON.stringify({ message, history }),
+  });

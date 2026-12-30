@@ -32,6 +32,7 @@ test("persists a created card and a move across sign-out and sign-in on the live
   const originalColumnTitle = startingBoard.columns[0].title;
   const renamedColumnTitle = `Triage ${Date.now()}`;
   const title = `Live persistence ${Date.now()}`;
+  const editedTitle = `${title} edited`;
   const cleanupApi = await request.newContext({
     baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:8000",
   });
@@ -46,6 +47,26 @@ test("persists a created card and a move across sign-out and sign-in on the live
     await expect(
       backlog.getByRole("button", { name: /add a card/i })
     ).toBeEnabled();
+
+    const newCard = page.locator('[data-testid^="card-"]').filter({
+      hasText: title,
+    });
+    const newCardId = await newCard.getAttribute("data-testid");
+    if (!newCardId) {
+      throw new Error("Unable to resolve the created card.");
+    }
+    const cardToEdit = page.getByTestId(newCardId);
+    await cardToEdit.getByRole("button", { name: `Edit ${title}` }).click();
+    await cardToEdit.getByLabel("Card title").fill(editedTitle);
+    await cardToEdit.getByLabel("Card details").fill("Updated SQLite notes");
+    const editResponse = page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/board/cards/") &&
+        response.request().method() === "PUT"
+    );
+    await cardToEdit.getByRole("button", { name: "Save changes" }).click();
+    expect((await editResponse).status()).toBe(200);
+    await expect(cardToEdit.getByText(editedTitle)).toBeVisible();
 
     const card = page.getByTestId("card-card-1");
     const target = page.getByTestId("column-col-review");
@@ -89,7 +110,10 @@ test("persists a created card and a move across sign-out and sign-in on the live
       page.getByTestId("column-col-backlog").getByLabel("Column title")
     ).toHaveValue(renamedColumnTitle);
     await expect(
-      page.getByTestId("column-col-backlog").getByText(title)
+      page.getByTestId("column-col-backlog").getByText(editedTitle)
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("column-col-backlog").getByText("Updated SQLite notes")
     ).toBeVisible();
     await expect(
       page.getByTestId("column-col-review").getByTestId("card-card-1")
@@ -105,7 +129,10 @@ test("persists a created card and a move across sign-out and sign-in on the live
       page.getByTestId("column-col-backlog").getByLabel("Column title")
     ).toHaveValue(renamedColumnTitle);
     await expect(
-      page.getByTestId("column-col-backlog").getByText(title)
+      page.getByTestId("column-col-backlog").getByText(editedTitle)
+    ).toBeVisible();
+    await expect(
+      page.getByTestId("column-col-backlog").getByText("Updated SQLite notes")
     ).toBeVisible();
     await expect(
       page.getByTestId("column-col-review").getByTestId("card-card-1")
@@ -125,7 +152,7 @@ test("persists a created card and a move across sign-out and sign-in on the live
       }
       const board = (await boardResponse.json()) as BoardData;
       const testCard = Object.values(board.cards).find(
-        (card) => card.title === title
+        (card) => card.title === title || card.title === editedTitle
       );
       if (testCard) {
         const deletion = await cleanupApi.delete(

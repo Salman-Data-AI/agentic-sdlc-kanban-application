@@ -5,8 +5,8 @@
 - Docker Desktop (Windows or macOS) or Docker Engine with the Compose plugin
   (Linux), with the daemon running.
 - The root `.env` file is optional for this scaffold. Compose passes
-  `OPENROUTER_API_KEY` through to the container when it is set; AI features
-  will use it in a later part.
+  `OPENROUTER_API_KEY` through to the container when it is set; OpenRouter AI
+  features require it.
 
 ## Start and stop
 
@@ -32,8 +32,20 @@ is retained.
 - The authenticated `/api/board` API reads and updates the signed-in user's
   one board. The browser sends same-origin requests; user identity comes from
   the server session, not from browser-supplied user IDs.
-- Column renames, card creation, deletion, and drag-and-drop ordering are
-  saved to SQLite and loaded again after a reload or signing out and back in.
+- To verify OpenRouter connectivity, sign in and send `POST
+  /api/ai/connectivity`. The operation returns the model's answer to `2 + 2`;
+  `OPENROUTER_API_KEY` is used only by the backend.
+- Signed-in `POST /api/ai/chat` requests answer questions about the current
+  user's board and can apply validated card create, edit, and move operations.
+  The board includes a responsive AI chat panel. See
+  [AI-RESPONSE.md](./AI-RESPONSE.md) for the API request and response contract.
+- The current OpenRouter model can intermittently return incomplete
+  structured output. The backend retries once, then reports an error without
+  changing the board if the response is still invalid. See
+  [problem.md](./problem.md) for the known issue and evidence.
+- Column renames, card creation, editing, deletion, and drag-and-drop ordering
+  are saved to SQLite and loaded again after a reload or signing out and back
+  in.
 - SQLite data is stored in the retained Docker volume at
   `/data/kanban.sqlite3`.
 - If `SESSION_SECRET` is unset, a container restart invalidates the session

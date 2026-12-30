@@ -21,20 +21,23 @@ does not persist credentials or board data locally.
   shown in the UI.
 - `src/components/KanbanColumn.tsx` renders a column, its rename field, cards,
   and the add-card form.
-- `src/components/KanbanCard.tsx` renders sortable cards and their remove
-  action. `KanbanCardPreview.tsx` renders the drag overlay.
+- `src/components/KanbanCard.tsx` renders sortable cards, inline title/details
+  editing, and their remove action. `KanbanCardPreview.tsx` renders the drag
+  overlay.
 - `src/components/NewCardForm.tsx` collects a card title and optional details.
+- `src/components/AiChatSidebar.tsx` sends authenticated board questions and
+  displays assistant responses and confirmed board updates.
 - Unit tests live beside source as `*.test.ts` / `*.test.tsx` files under
   `src/`. Browser tests live in `tests/`.
 
 The MVP credentials are `user` / `password`; the backend owns the signed
-session cookie. Board changes are stored in SQLite by the backend. AI chat and
-card editing are not implemented yet.
+session cookie. Board changes are stored in SQLite by the backend. AI chat is
+available to signed-in users and uses the server's board-aware chat endpoint.
 
 The board uses `@dnd-kit` for drag-and-drop, Tailwind CSS for styling, and
 React state for the current server response. Its initial database seed has five
-columns and eight cards. Columns can be renamed; cards can be created, moved,
-and removed.
+columns and eight cards. Columns can be renamed; cards can be created, edited,
+moved, and removed.
 
 ## Commands
 

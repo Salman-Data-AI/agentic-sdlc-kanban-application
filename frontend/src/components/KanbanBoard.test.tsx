@@ -7,6 +7,9 @@ import {
   deleteCard,
   getBoard,
   renameColumn,
+  sendAiChat,
+  updateCard,
+  type AIChatResponse,
 } from "@/lib/api";
 import { initialData, type BoardData } from "@/lib/kanban";
 import { KanbanBoard } from "@/components/KanbanBoard";
@@ -30,7 +33,9 @@ vi.mock("@/lib/api", () => {
     renameColumn: vi.fn(),
     createCard: vi.fn(),
     deleteCard: vi.fn(),
+    updateCard: vi.fn(),
     moveCard: vi.fn(),
+    sendAiChat: vi.fn(),
   };
 });
 
@@ -44,6 +49,11 @@ describe("KanbanBoard", () => {
     vi.mocked(renameColumn).mockResolvedValue(copyBoard());
     vi.mocked(createCard).mockResolvedValue(copyBoard());
     vi.mocked(deleteCard).mockResolvedValue(copyBoard());
+    vi.mocked(updateCard).mockResolvedValue(copyBoard());
+    vi.mocked(sendAiChat).mockResolvedValue({
+      answer: "No board changes needed.",
+      board: copyBoard(),
+    });
   });
 
   it("loads the board from the API", async () => {
@@ -126,5 +136,154 @@ describe("KanbanBoard", () => {
     expect(within(column).getByPlaceholderText(/card title/i)).toHaveValue(
       "Retry me"
     );
+  });
+
+  it("edits a card and displays the server-confirmed values", async () => {
+    const user = userEvent.setup();
+    const savedBoard = copyBoard();
+    savedBoard.cards["card-1"] = {
+      ...savedBoard.cards["card-1"],
+      title: "Updated card",
+      details: "Updated notes",
+    };
+    vi.mocked(updateCard).mockResolvedValue(savedBoard);
+    render(<KanbanBoard />);
+
+    const card = await screen.findByTestId("card-card-1");
+    await user.click(
+      within(card).getByRole("button", { name: "Edit Align roadmap themes" })
+    );
+    await user.clear(within(card).getByLabelText("Card title"));
+    await user.type(within(card).getByLabelText("Card title"), "Updated card");
+    await user.clear(within(card).getByLabelText("Card details"));
+    await user.type(within(card).getByLabelText("Card details"), "Updated notes");
+    await user.click(within(card).getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(updateCard).toHaveBeenCalledWith(
+        "card-1",
+        "Updated card",
+        "Updated notes"
+      )
+    );
+    expect(
+      within(card).getByRole("heading", { name: "Updated card" })
+    ).toBeInTheDocument();
+    expect(within(card).getByText("Updated notes")).toBeInTheDocument();
+  });
+
+  it("keeps card edits available after a failed save", async () => {
+    const user = userEvent.setup();
+    vi.mocked(updateCard).mockRejectedValue(
+      new ApiError("Unable to update card", 500)
+    );
+    render(<KanbanBoard />);
+
+    const card = await screen.findByTestId("card-card-1");
+    await user.click(
+      within(card).getByRole("button", { name: "Edit Align roadmap themes" })
+    );
+    await user.clear(within(card).getByLabelText("Card title"));
+    await user.type(within(card).getByLabelText("Card title"), "Retry this edit");
+    await user.click(within(card).getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Unable to update card"
+    );
+    expect(within(card).getByLabelText("Card title")).toHaveValue(
+      "Retry this edit"
+    );
+  });
+
+  it("sends chat history and displays the returned answer and board", async () => {
+    const user = userEvent.setup();
+    const updatedBoard = copyBoard();
+    updatedBoard.cards["card-1"] = {
+      ...updatedBoard.cards["card-1"],
+      title: "Updated by AI",
+    };
+    vi.mocked(sendAiChat)
+      .mockResolvedValueOnce({
+        answer: "There are two cards in Backlog.",
+        board: copyBoard(),
+      })
+      .mockResolvedValueOnce({
+        answer: "I updated the roadmap card.",
+        board: updatedBoard,
+      });
+    render(<KanbanBoard />);
+
+    const input = await screen.findByRole("textbox", {
+      name: "Message the AI assistant",
+    });
+    await user.type(input, "How many backlog cards are there?");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(
+      await screen.findByText("There are two cards in Backlog.")
+    ).toBeInTheDocument();
+
+    await user.type(input, "Update the roadmap card.");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(
+      await screen.findByText("I updated the roadmap card.")
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(sendAiChat).toHaveBeenNthCalledWith(2, "Update the roadmap card.", [
+        { role: "user", content: "How many backlog cards are there?" },
+        { role: "assistant", content: "There are two cards in Backlog." },
+      ])
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Updated by AI" })
+    ).toBeInTheDocument();
+  });
+
+  it("disables duplicate chat sends and board controls while waiting", async () => {
+    const user = userEvent.setup();
+    let resolveResponse: (response: AIChatResponse) => void = () => {};
+    vi.mocked(sendAiChat).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveResponse = resolve;
+        })
+    );
+    render(<KanbanBoard />);
+
+    const input = await screen.findByRole("textbox", {
+      name: "Message the AI assistant",
+    });
+    await user.type(input, "Move the roadmap card.");
+    const sendButton = screen.getByRole("button", { name: "Send message" });
+    await user.click(sendButton);
+
+    expect(screen.getByText("Thinking...")).toBeInTheDocument();
+    expect(input).toBeDisabled();
+    expect(sendButton).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Edit Align roadmap themes" })
+    ).toBeDisabled();
+    expect(sendAiChat).toHaveBeenCalledOnce();
+
+    resolveResponse({ answer: "Done.", board: copyBoard() });
+    expect(await screen.findByText("Done.")).toBeInTheDocument();
+  });
+
+  it("shows chat errors and retains the unsent message", async () => {
+    const user = userEvent.setup();
+    vi.mocked(sendAiChat).mockRejectedValue(
+      new ApiError("OpenRouter is unavailable", 502)
+    );
+    render(<KanbanBoard />);
+
+    const input = await screen.findByRole("textbox", {
+      name: "Message the AI assistant",
+    });
+    await user.type(input, "Summarize the board.");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "OpenRouter is unavailable"
+    );
+    expect(input).toHaveValue("Summarize the board.");
   });
 });

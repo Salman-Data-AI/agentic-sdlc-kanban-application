@@ -13,7 +13,16 @@ import {
 } from "@dnd-kit/core";
 import { KanbanColumn } from "@/components/KanbanColumn";
 import { KanbanCardPreview } from "@/components/KanbanCardPreview";
-import { ApiError, createCard, deleteCard, getBoard, moveCard as moveCardRequest, renameColumn } from "@/lib/api";
+import { AiChatSidebar } from "@/components/AiChatSidebar";
+import {
+  ApiError,
+  createCard,
+  deleteCard,
+  getBoard,
+  moveCard as moveCardRequest,
+  renameColumn,
+  updateCard,
+} from "@/lib/api";
 import { moveCard, type BoardData } from "@/lib/kanban";
 
 type KanbanBoardProps = {
@@ -24,9 +33,11 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
   const [board, setBoard] = useState<BoardData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [isChatPending, setIsChatPending] = useState(false);
   const [reloadCount, setReloadCount] = useState(0);
   const [error, setError] = useState("");
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
+  const isBoardBusy = isSaving || isChatPending;
 
   useEffect(() => {
     let isCurrent = true;
@@ -66,7 +77,7 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
   const updateBoard = async (
     save: () => Promise<BoardData>
   ): Promise<boolean> => {
-    if (isSaving) {
+    if (isBoardBusy) {
       return false;
     }
     setIsSaving(true);
@@ -94,7 +105,7 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
     const { active, over } = event;
     setActiveCardId(null);
 
-    if (!board || !over || active.id === over.id) {
+    if (isBoardBusy || !board || !over || active.id === over.id) {
       return;
     }
 
@@ -129,6 +140,9 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
 
   const handleDeleteCard = (cardId: string) =>
     updateBoard(() => deleteCard(cardId));
+
+  const handleEditCard = (cardId: string, title: string, details: string) =>
+    updateBoard(() => updateCard(cardId, title, details));
 
   const handleSignOut = async () => {
     try {
@@ -211,7 +225,7 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  disabled={isSaving}
+                  disabled={isBoardBusy}
                   className="rounded-full border border-[var(--stroke)] px-4 py-2 text-sm font-semibold text-[var(--navy-dark)] transition hover:border-[var(--primary-blue)] hover:text-[var(--primary-blue)]"
                 >
                   Sign out
@@ -249,19 +263,27 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
         >
-          <section className="grid gap-6 lg:grid-cols-5">
-            {board.columns.map((column) => (
-              <KanbanColumn
-                key={column.id}
-                column={column}
-                cards={column.cardIds.map((cardId) => board.cards[cardId])}
-                onRename={handleRenameColumn}
-                onAddCard={handleAddCard}
-                onDeleteCard={handleDeleteCard}
-                isSaving={isSaving}
-              />
-            ))}
-          </section>
+          <div className="grid items-start gap-6 2xl:grid-cols-[minmax(0,1fr)_340px]">
+            <section className="grid gap-6 lg:grid-cols-5">
+              {board.columns.map((column) => (
+                <KanbanColumn
+                  key={column.id}
+                  column={column}
+                  cards={column.cardIds.map((cardId) => board.cards[cardId])}
+                  onRename={handleRenameColumn}
+                  onAddCard={handleAddCard}
+                  onDeleteCard={handleDeleteCard}
+                  onEditCard={handleEditCard}
+                  isSaving={isBoardBusy}
+                />
+              ))}
+            </section>
+            <AiChatSidebar
+              onBoardUpdate={setBoard}
+              onPendingChange={setIsChatPending}
+              disabled={isSaving}
+            />
+          </div>
           <DragOverlay>
             {activeCard ? (
               <div className="w-[260px]">

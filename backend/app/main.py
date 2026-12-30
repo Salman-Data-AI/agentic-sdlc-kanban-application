@@ -11,9 +11,17 @@ from typing import Annotated, TypedDict
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
+from app.ai import (
+    AIChatRequest,
+    AIChatResponse,
+    AIResponseError,
+    apply_board_changes,
+    build_chat_messages,
+    response_format,
+)
 from app.database import (
     BoardData,
     database_connection,
@@ -23,6 +31,14 @@ from app.database import (
     read_board,
     read_card_orders,
     write_card_orders,
+)
+from app.openrouter import (
+    OpenRouterConfigurationError,
+    OpenRouterMessage,
+    OpenRouterProviderError,
+    OpenRouterTimeoutError,
+    complete_chat,
+    complete_text,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -92,6 +108,52 @@ def get_current_user(
             detail="Authentication required",
         )
     return {"id": row["id"], "username": row["username"]}
+
+
+async def complete_ai_response(
+    messages: list[OpenRouterMessage],
+) -> AIChatResponse:
+    structured_response_format = response_format()
+    try:
+        content = await complete_chat(
+            messages,
+            response_format=structured_response_format,
+            max_tokens=2048,
+        )
+        return AIChatResponse.model_validate_json(content)
+    except ValidationError:
+        messages.extend(
+            [
+                {
+                    "role": "assistant",
+                    "content": content,
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        "Your previous response was incomplete or invalid. "
+                        "Start over and return one complete JSON object "
+                        "matching the system instructions. Include both "
+                        "answer and changes, with changes set to [] when no "
+                        "board update is needed. Do not leave the object "
+                        "unfinished."
+                    ),
+                },
+            ]
+        )
+
+    try:
+        content = await complete_chat(
+            messages,
+            response_format=structured_response_format,
+            max_tokens=2048,
+        )
+        return AIChatResponse.model_validate_json(content)
+    except ValidationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="OpenRouter returned an invalid structured response.",
+        ) from error
 
 
 def create_app(
@@ -165,6 +227,87 @@ def create_app(
             "userId": current_user["id"],
             "username": current_user["username"],
         }
+
+    @app.post("/api/ai/connectivity")
+    async def ai_connectivity(
+        current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    ) -> dict[str, str]:
+        try:
+            answer = await complete_text(
+                "What is 2 + 2? Reply with only the number."
+            )
+        except OpenRouterConfigurationError as error:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="OpenRouter is not configured. Set OPENROUTER_API_KEY.",
+            ) from error
+        except OpenRouterTimeoutError as error:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="OpenRouter request timed out. Please try again.",
+            ) from error
+        except OpenRouterProviderError as error:
+            detail = (
+                f"OpenRouter returned HTTP {error.status_code}."
+                if error.status_code is not None
+                else str(error)
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=detail,
+            ) from error
+        return {"answer": answer.strip()}
+
+    @app.post("/api/ai/chat")
+    async def ai_chat(
+        chat: AIChatRequest,
+        connection: Annotated[sqlite3.Connection, Depends(get_database)],
+        current_user: Annotated[CurrentUser, Depends(get_current_user)],
+    ) -> dict[str, object]:
+        board_id = ensure_board(connection, current_user["id"])
+        board = read_board(connection, board_id)
+        connection.commit()
+
+        try:
+            ai_response = await complete_ai_response(
+                build_chat_messages(board, chat)
+            )
+        except OpenRouterConfigurationError as error:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="OpenRouter is not configured. Set OPENROUTER_API_KEY.",
+            ) from error
+        except OpenRouterTimeoutError as error:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="OpenRouter request timed out. Please try again.",
+            ) from error
+        except OpenRouterProviderError as error:
+            detail = (
+                f"OpenRouter returned HTTP {error.status_code}."
+                if error.status_code is not None
+                else str(error)
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=detail,
+            ) from error
+
+        connection.execute("BEGIN IMMEDIATE")
+        current_board = read_board(connection, board_id)
+        try:
+            updated_board = apply_board_changes(
+                connection,
+                board_id,
+                current_board,
+                ai_response.changes,
+            )
+        except AIResponseError as error:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(error),
+            ) from error
+        return {"answer": ai_response.answer, "board": updated_board}
 
     @app.get("/api/board")
     def get_board(
