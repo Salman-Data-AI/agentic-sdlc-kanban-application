@@ -1,0 +1,13 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      KANBAN_DATA_DIR: /data
+    volumes:
+      - kanban-data:/data
+
+volumes:
+  kanban-data:
