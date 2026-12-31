@@ -33,6 +33,7 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
   const [board, setBoard] = useState<BoardData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [chatCollapsed, setChatCollapsed] = useState(false);
   const [isChatPending, setIsChatPending] = useState(false);
   const [reloadCount, setReloadCount] = useState(0);
   const [error, setError] = useState("");
@@ -190,10 +191,11 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
     );
   }
 
+  const chatLabel = chatCollapsed ? "Expand board chat" : "Collapse board chat";
   const activeCard = activeCardId ? board.cards[activeCardId] : null;
 
   return (
-    <div className="relative overflow-hidden">
+    <div className="relative overflow-clip">
       <div className="pointer-events-none absolute left-0 top-0 h-[420px] w-[420px] -translate-x-1/3 -translate-y-1/3 rounded-full bg-[radial-gradient(circle,_rgba(32,157,215,0.25)_0%,_rgba(32,157,215,0.05)_55%,_transparent_70%)]" />
       <div className="pointer-events-none absolute bottom-0 right-0 h-[520px] w-[520px] translate-x-1/4 translate-y-1/4 rounded-full bg-[radial-gradient(circle,_rgba(117,57,145,0.18)_0%,_rgba(117,57,145,0.05)_55%,_transparent_75%)]" />
 
@@ -263,8 +265,8 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
         >
-          <div className="grid items-start gap-6 2xl:grid-cols-[minmax(0,1fr)_340px]">
-            <section className="grid gap-6 lg:grid-cols-5">
+          <div className="flex flex-col items-start gap-6 2xl:flex-row">
+            <section className="grid w-full min-w-0 gap-6 lg:grid-cols-5 2xl:flex-1">
               {board.columns.map((column) => (
                 <KanbanColumn
                   key={column.id}
@@ -278,11 +280,51 @@ export const KanbanBoard = ({ onSignOut }: KanbanBoardProps) => {
                 />
               ))}
             </section>
-            <AiChatSidebar
-              onBoardUpdate={setBoard}
-              onPendingChange={setIsChatPending}
-              disabled={isSaving}
-            />
+            <div
+              className={`relative w-full shrink-0 2xl:sticky 2xl:top-6 motion-safe:transition-[width] motion-safe:duration-300 ${
+                chatCollapsed ? "h-10 2xl:w-10" : "2xl:w-[340px]"
+              }`}
+            >
+              <button
+                type="button"
+                aria-label={chatLabel}
+                title={chatLabel}
+                aria-expanded={!chatCollapsed}
+                aria-controls="board-chat"
+                onClick={() => setChatCollapsed((collapsed) => !collapsed)}
+                className={`absolute z-10 grid size-10 place-items-center rounded-full border border-[var(--stroke)] text-[var(--navy-dark)] hover:text-[var(--primary-blue)] focus-visible:outline-2 focus-visible:outline-[var(--primary-blue)] ${
+                  chatCollapsed
+                    ? "right-0 top-0 bg-white shadow-md"
+                    : "right-4 top-4 bg-[var(--surface)]"
+                }`}
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className={`size-5 motion-safe:transition-transform ${chatCollapsed ? "rotate-180" : ""}`}
+                >
+                  <path d="m9 5 7 7-7 7" />
+                </svg>
+              </button>
+              <div
+                id="board-chat"
+                inert={chatCollapsed}
+                className={`w-full 2xl:w-[340px] motion-safe:transition-[opacity,translate,visibility] motion-safe:duration-300 ${
+                  chatCollapsed ? "invisible absolute translate-x-full opacity-0" : ""
+                }`}
+              >
+                <AiChatSidebar
+                  onBoardUpdate={setBoard}
+                  onPendingChange={setIsChatPending}
+                  disabled={isSaving}
+                />
+              </div>
+            </div>
           </div>
           <DragOverlay>
             {activeCard ? (

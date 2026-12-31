@@ -16,7 +16,7 @@ The backend is a FastAPI application managed with `uv`.
 
 Login uses the MVP credentials `user` / `password` and issues a signed,
 HTTP-only session cookie. The SQLite data directory is `/data` in Docker and
-`backend/data/` by default outside Docker. AI integration is not implemented.
+`backend/data/` by default outside Docker. Chat uses the free OpenRouter model and native tools described in `docs/AI-RESPONSE.md`.
 
 ## Commands
 

@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main_module
+from app.ai import card_tools
 from app.main import create_app
 from app.openrouter import (
     OPENROUTER_API_URL,
@@ -42,11 +43,11 @@ def test_complete_text_sends_model_prompt_and_server_key() -> None:
         body = json.loads(request.content)
         assert body["model"] == OPENROUTER_MODEL
         assert body["messages"] == [{"role": "user", "content": "2 + 2"}]
-        assert body["reasoning"] == {"effort": "low"}
+        assert body["model"].endswith(":free")
         assert body["max_tokens"] == 512
         return httpx.Response(
             200,
-            json={"choices": [{"message": {"content": "4"}}]},
+            json={"choices": [{"finish_reason": "stop", "message": {"content": "4"}}]},
         )
 
     result = asyncio.run(
@@ -60,33 +61,29 @@ def test_complete_text_sends_model_prompt_and_server_key() -> None:
     assert result == "4"
 
 
-def test_complete_chat_requires_provider_support_for_structured_output() -> None:
-    response_format = {
-        "type": "json_schema",
-        "json_schema": {"name": "result", "strict": True, "schema": {}},
-    }
+def test_chat_uses_free_tool_endpoint_and_accepts_null_content() -> None:
+    tools = card_tools()
+    call = {"type": "function", "function": {"name": "move_card", "arguments": "{}"}}
 
     def respond(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        assert body["response_format"] == response_format
-        assert body["provider"] == {"require_parameters": True}
-        assert body["max_tokens"] == 2048
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": '{"answer":"4"}'}}]},
-        )
+        assert body["tools"] == tools
+        assert "response_format" not in body and "models" not in body
+        assert body["model"].endswith(":free")
+        assert body["provider"] == {
+            "require_parameters": True,
+            "max_price": {"prompt": 0, "completion": 0, "request": 0},
+        }
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": "tool_calls",
+            "message": {"content": None, "tool_calls": [call]},
+        }]})
 
-    result = asyncio.run(
-        complete_chat(
-            [{"role": "user", "content": "Return structured data."}],
-            response_format=response_format,
-            max_tokens=2048,
-            api_key="test-key",
-            transport=httpx.MockTransport(respond),
-        )
-    )
-
-    assert result == '{"answer":"4"}'
+    result = asyncio.run(complete_chat(
+        [{"role": "user", "content": "Move a card."}],
+        tools=tools, api_key="test-key", transport=httpx.MockTransport(respond),
+    ))
+    assert result.tool_calls[0].function.name == "move_card"
 
 
 def test_complete_text_reports_provider_errors_without_response_body() -> None:
@@ -205,6 +202,7 @@ def test_connectivity_requires_sign_in_and_returns_model_answer(
         (OpenRouterConfigurationError("missing key"), 503),
         (OpenRouterTimeoutError("timeout"), 504),
         (OpenRouterProviderError("provider failed", status_code=402), 502),
+        (OpenRouterProviderError("busy", status_code=429), 429),
     ],
 )
 def test_connectivity_surfaces_provider_failures(
@@ -223,5 +221,26 @@ def test_connectivity_surfaces_provider_failures(
     assert response.status_code == expected_status
     assert response.json()["detail"]
     assert "Bearer " not in response.text
-    if isinstance(error, OpenRouterProviderError):
+    if expected_status == 429:
+        assert "rate limited" in response.json()["detail"]
+    elif isinstance(error, OpenRouterProviderError):
         assert "HTTP 402" in response.json()["detail"]
+
+
+
+@pytest.mark.parametrize("reason", ["length", "error", "content_filter"])
+def test_incomplete_tool_batches_are_never_accepted(reason: str) -> None:
+    def respond(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{
+            "finish_reason": reason,
+            "message": {"tool_calls": [{
+                "type": "function",
+                "function": {"name": "create_card", "arguments": "{}"},
+            }]},
+        }]})
+
+    with pytest.raises(OpenRouterProviderError):
+        asyncio.run(complete_chat(
+            [{"role": "user", "content": "Create two cards."}],
+            tools=card_tools(), api_key="test-key", transport=httpx.MockTransport(respond),
+        ))

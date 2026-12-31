@@ -2,6 +2,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 import app.main as main_module
 from app.database import database_connection
 from app.main import create_app
-from app.openrouter import OpenRouterMessage, OpenRouterProviderError
+from app.openrouter import AssistantMessage, OpenRouterMessage, OpenRouterProviderError
 
 
 @pytest.fixture
@@ -34,18 +35,18 @@ def sign_in(client: TestClient) -> None:
 
 def install_model_response(
     monkeypatch: pytest.MonkeyPatch,
-    content: str,
+    content: AssistantMessage,
     captured: dict[str, Any] | None = None,
 ) -> None:
     async def complete(
         messages: list[OpenRouterMessage],
         *,
-        response_format: dict[str, object],
+        tools: list[dict[str, object]],
         max_tokens: int,
-    ) -> str:
+    ) -> AssistantMessage:
         if captured is not None:
             captured["messages"] = messages
-            captured["response_format"] = response_format
+            captured["tools"] = tools
             captured["max_tokens"] = max_tokens
         return content
 
@@ -94,7 +95,7 @@ def test_chat_answers_with_board_and_history_without_exposing_other_boards(
     captured: dict[str, Any] = {}
     install_model_response(
         monkeypatch,
-        json.dumps({"answer": "Two cards are in Backlog.", "changes": []}),
+        AssistantMessage(content="Two cards are in Backlog."),
         captured,
     )
     response = client.post(
@@ -117,87 +118,61 @@ def test_chat_answers_with_board_and_history_without_exposing_other_boards(
     assert messages[0]["role"] == "system"
     assert "Align roadmap themes" in messages[0]["content"]
     assert "Second user's private card" not in messages[0]["content"]
-    assert "Always include a non-empty, user-facing answer" in messages[0]["content"]
-    assert (
-        '{"answer":"I can help with your board.","changes":[]}'
-        in messages[0]["content"]
-    )
-    assert "Do not use a type field, a nested card object" in messages[0]["content"]
-    assert (
-        '{"operation":"create","columnId":"col-backlog",'
-        '"title":"Example title","details":"Example details"}'
-        in messages[0]["content"]
-    )
-    assert (
-        '{"operation":"edit","cardId":"card-1",'
-        '"title":"Example title","details":"Example details"}'
-        in messages[0]["content"]
-    )
-    assert (
-        '{"operation":"move","cardId":"card-1",'
-        '"columnId":"col-done","position":0}'
-        in messages[0]["content"]
-    )
+    assert "8 cards total (Backlog: 2, Discovery: 1, In Progress: 2, Review: 1, Done: 2)" in messages[0]["content"]
+    assert "plain text" in messages[0]["content"]
     assert messages[1:] == [
         {"role": "user", "content": "I am reviewing the board."},
         {"role": "assistant", "content": "What would you like to know?"},
         {"role": "user", "content": "How many cards are in Backlog?"},
     ]
-    assert captured["response_format"]["type"] == "json_schema"
+    assert [tool["function"]["name"] for tool in captured["tools"]] == [
+        "create_card", "edit_card", "move_card"
+    ]
     assert captured["max_tokens"] == 2048
 
 
-def test_chat_retries_an_incomplete_structured_response(
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
+def test_status_question_accepts_plain_text_in_one_call(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sign_in(client)
     before = client.get("/api/board").json()
-    malformed = '{"answer":"Current status is on track.","changes":'
-    responses = iter(
-        [
-            malformed,
-            json.dumps(
-                {
-                    "answer": "Current status is on track.",
-                    "changes": [],
-                }
-            ),
-        ]
-    )
-    calls: list[list[OpenRouterMessage]] = []
-
-    async def complete(
-        messages: list[OpenRouterMessage],
-        *,
-        response_format: dict[str, object],
-        max_tokens: int,
-    ) -> str:
-        calls.append(list(messages))
-        return next(responses)
-
+    complete = AsyncMock(return_value=AssistantMessage(content="Two tasks are done."))
     monkeypatch.setattr(main_module, "complete_chat", complete)
-    response = client.post(
-        "/api/ai/chat",
-        json={
-            "message": (
-                "what's the current status of the project. "
-                "Be concise in your answer."
-            )
-        },
-    )
+    response = client.post("/api/ai/chat", json={
+        "message": "what's the current status of the project. Be concise in your answer."
+    })
+    assert response.json() == {"answer": "Two tasks are done.", "board": before}
+    complete.assert_awaited_once()
 
+
+def calls(*changes: dict) -> AssistantMessage:
+    return AssistantMessage.model_validate({
+        "tool_calls": [
+            {"type": "function", "function": {
+                "name": change["operation"] + "_card",
+                "arguments": json.dumps({k: v for k, v in change.items() if k != "operation"}),
+            }}
+            for change in changes
+        ]
+    })
+
+
+def test_invalid_arguments_regenerate_the_whole_batch_before_writing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sign_in(client)
+    before = client.get("/api/board").json()
+    create = {"operation": "create", "columnId": "col-backlog", "title": "Test login"}
+    valid = {**create, "details": ""}
+    complete = AsyncMock(side_effect=[calls(valid, create), calls(valid, {**valid, "title": "Draft FAQ"})])
+    monkeypatch.setattr(main_module, "complete_chat", complete)
+
+    response = client.post("/api/ai/chat", json={"message": "Create Test login and Draft FAQ."})
     assert response.status_code == 200
-    assert response.json() == {
-        "answer": "Current status is on track.",
-        "board": before,
-    }
-    assert len(calls) == 2
-    assert calls[1][-2] == {"role": "assistant", "content": malformed}
-    assert calls[1][-1]["role"] == "user"
-    assert "Start over and return one complete JSON object" in calls[1][-1][
-        "content"
-    ]
+    assert complete.await_count == 2
+    saved = client.get("/api/board").json()
+    assert len(saved["cards"]) == len(before["cards"]) + 2
+    assert saved == response.json()["board"]
 
 
 def test_chat_applies_multiple_card_operations_in_order(
@@ -207,30 +182,25 @@ def test_chat_applies_multiple_card_operations_in_order(
     sign_in(client)
     install_model_response(
         monkeypatch,
-        json.dumps(
+        calls(
             {
-                "answer": "I added, updated, and moved cards.",
-                "changes": [
-                    {
-                        "operation": "create",
-                        "columnId": "col-backlog",
-                        "title": "AI-created card",
-                        "details": "Created by chat",
-                    },
-                    {
-                        "operation": "edit",
-                        "cardId": "card-2",
-                        "title": "Updated customer signals",
-                        "details": "Updated notes",
-                    },
-                    {
-                        "operation": "move",
-                        "cardId": "card-1",
-                        "columnId": "col-done",
-                        "position": 1,
-                    },
-                ],
-            }
+                "operation": "create",
+                "columnId": "col-backlog",
+                "title": "AI-created card",
+                "details": "Created by chat",
+            },
+            {
+                "operation": "edit",
+                "cardId": "card-2",
+                "title": "Updated customer signals",
+                "details": "Updated notes",
+            },
+            {
+                "operation": "move",
+                "cardId": "card-1",
+                "columnId": "col-done",
+                "position": 1,
+            },
         ),
     )
 
@@ -240,7 +210,7 @@ def test_chat_applies_multiple_card_operations_in_order(
     result = response.json()
     board = result["board"]
     created_id = board["columns"][0]["cardIds"][-1]
-    assert result["answer"] == "I added, updated, and moved cards."
+    assert result["answer"] == "Applied 3 card changes."
     assert board["cards"][created_id] == {
         "id": created_id,
         "title": "AI-created card",
@@ -255,25 +225,18 @@ def test_chat_applies_multiple_card_operations_in_order(
 @pytest.mark.parametrize(
     "content",
     [
-        "{not json",
-        json.dumps(
-            {
-                "answer": "Done.",
-                "changes": [
-                    {
-                        "operation": "delete",
-                        "cardId": "card-1",
-                    }
-                ],
-            }
-        ),
-        json.dumps({"answer": "Done.", "changes": [], "userId": "user-2"}),
+        AssistantMessage.model_validate({"tool_calls": [
+            {"type": "function", "function": {"name": "edit_card", "arguments": "{not json"}}
+        ]}),
+        calls({"operation": "delete", "cardId": "card-1"}),
+        calls({"operation": "move", "cardId": "card-1", "columnId": "col-done",
+               "position": 0, "userId": "user-2"}),
     ],
 )
 def test_chat_rejects_malformed_or_unsupported_output_without_mutation(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
-    content: str,
+    content: AssistantMessage,
 ) -> None:
     sign_in(client)
     before = client.get("/api/board").json()
@@ -311,19 +274,14 @@ def test_chat_rejects_partially_invalid_changes_without_mutation(
     before = client.get("/api/board").json()
     install_model_response(
         monkeypatch,
-        json.dumps(
+        calls(
             {
-                "answer": "I will make the requested changes.",
-                "changes": [
-                    {
-                        "operation": "edit",
-                        "cardId": "card-2",
-                        "title": "Valid first operation",
-                        "details": "Should not persist",
-                    },
-                    invalid_change,
-                ],
-            }
+                "operation": "edit",
+                "cardId": "card-2",
+                "title": "Valid first operation",
+                "details": "Should not persist",
+            },
+            invalid_change,
         ),
     )
 
@@ -375,17 +333,12 @@ def test_chat_rejects_invalid_positions_without_mutation(
     before = client.get("/api/board").json()
     install_model_response(
         monkeypatch,
-        json.dumps(
+        calls(
             {
-                "answer": "Move the card.",
-                "changes": [
-                    {
-                        "operation": "move",
-                        "cardId": "card-1",
-                        "columnId": "col-done",
-                        "position": 20,
-                    }
-                ],
+                "operation": "move",
+                "cardId": "card-1",
+                "columnId": "col-done",
+                "position": 20,
             }
         ),
     )

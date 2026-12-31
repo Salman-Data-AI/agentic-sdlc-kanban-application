@@ -109,16 +109,16 @@ export const KanbanCard = ({
           </div>
         </form>
       ) : (
-        <div className="flex items-start justify-between gap-3">
+        <div className="wrap-anywhere">
           <div>
             <h4 className="font-display text-base font-semibold text-[var(--navy-dark)]">
               {card.title}
             </h4>
-            <p className="mt-2 text-sm leading-6 text-[var(--gray-text)]">
+            <p className="mt-2 text-[13px] leading-5 text-[var(--gray-text)]">
               {card.details}
             </p>
           </div>
-          <div className="flex shrink-0 flex-col items-end gap-1">
+          <div className="-mx-2 mt-2 flex flex-wrap justify-end gap-1">
             <button
               type="button"
               onPointerDown={(event) => event.stopPropagation()}

@@ -9,18 +9,18 @@ from pathlib import Path
 from typing import Annotated, TypedDict
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.ai import (
     AIChatRequest,
-    AIChatResponse,
     AIResponseError,
     apply_board_changes,
     build_chat_messages,
-    response_format,
+    card_tools,
+    parse_changes,
 )
 from app.database import (
     BoardData,
@@ -34,7 +34,6 @@ from app.database import (
 )
 from app.openrouter import (
     OpenRouterConfigurationError,
-    OpenRouterMessage,
     OpenRouterProviderError,
     OpenRouterTimeoutError,
     complete_chat,
@@ -110,52 +109,6 @@ def get_current_user(
     return {"id": row["id"], "username": row["username"]}
 
 
-async def complete_ai_response(
-    messages: list[OpenRouterMessage],
-) -> AIChatResponse:
-    structured_response_format = response_format()
-    try:
-        content = await complete_chat(
-            messages,
-            response_format=structured_response_format,
-            max_tokens=2048,
-        )
-        return AIChatResponse.model_validate_json(content)
-    except ValidationError:
-        messages.extend(
-            [
-                {
-                    "role": "assistant",
-                    "content": content,
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        "Your previous response was incomplete or invalid. "
-                        "Start over and return one complete JSON object "
-                        "matching the system instructions. Include both "
-                        "answer and changes, with changes set to [] when no "
-                        "board update is needed. Do not leave the object "
-                        "unfinished."
-                    ),
-                },
-            ]
-        )
-
-    try:
-        content = await complete_chat(
-            messages,
-            response_format=structured_response_format,
-            max_tokens=2048,
-        )
-        return AIChatResponse.model_validate_json(content)
-    except ValidationError as error:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="OpenRouter returned an invalid structured response.",
-        ) from error
-
-
 def create_app(
     frontend_dir: Path | None = FRONTEND_DIR,
     database_path: Path | None = None,
@@ -177,6 +130,20 @@ def create_app(
         session_cookie="kanban_session",
         same_site="strict",
     )
+
+    @app.exception_handler(OpenRouterProviderError)
+    async def provider_error(_: Request, error: OpenRouterProviderError) -> JSONResponse:
+        if error.status_code == 429:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Free AI is rate limited. Please try again later."},
+            )
+        detail = (
+            f"OpenRouter returned HTTP {error.status_code}."
+            if error.status_code is not None
+            else str(error)
+        )
+        return JSONResponse(status_code=502, content={"detail": detail})
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -246,16 +213,6 @@ def create_app(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                 detail="OpenRouter request timed out. Please try again.",
             ) from error
-        except OpenRouterProviderError as error:
-            detail = (
-                f"OpenRouter returned HTTP {error.status_code}."
-                if error.status_code is not None
-                else str(error)
-            )
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=detail,
-            ) from error
         return {"answer": answer.strip()}
 
     @app.post("/api/ai/chat")
@@ -268,10 +225,22 @@ def create_app(
         board = read_board(connection, board_id)
         connection.commit()
 
+        messages = build_chat_messages(board, chat)
+        tools = card_tools()
         try:
-            ai_response = await complete_ai_response(
-                build_chat_messages(board, chat)
-            )
+            message = await complete_chat(messages, tools=tools, max_tokens=2048)
+            try:
+                changes = parse_changes(message)
+            except ValidationError:
+                # Regenerate the entire batch before any writes. Never retry a saved action.
+                retry = await complete_chat(messages, tools=tools, max_tokens=2048)
+                if retry.action_names != message.action_names:
+                    raise AIResponseError("Replacement actions differ.")
+                changes = parse_changes(retry)
+        except (ValidationError, AIResponseError) as error:
+            raise HTTPException(
+                status_code=502, detail="Invalid card action. No changes were made."
+            ) from error
         except OpenRouterConfigurationError as error:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -282,16 +251,9 @@ def create_app(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                 detail="OpenRouter request timed out. Please try again.",
             ) from error
-        except OpenRouterProviderError as error:
-            detail = (
-                f"OpenRouter returned HTTP {error.status_code}."
-                if error.status_code is not None
-                else str(error)
-            )
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail=detail,
-            ) from error
+
+        if not changes:
+            return {"answer": message.content, "board": read_board(connection, board_id)}
 
         connection.execute("BEGIN IMMEDIATE")
         current_board = read_board(connection, board_id)
@@ -300,14 +262,16 @@ def create_app(
                 connection,
                 board_id,
                 current_board,
-                ai_response.changes,
+                changes,
             )
         except AIResponseError as error:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=str(error),
             ) from error
-        return {"answer": ai_response.answer, "board": updated_board}
+        count = len(changes)
+        answer = "Applied 1 card change." if count == 1 else f"Applied {count} card changes."
+        return {"answer": answer, "board": updated_board}
 
     @app.get("/api/board")
     def get_board(
