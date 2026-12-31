@@ -1,10 +1,77 @@
 # OpenRouter structured-response reliability
 
-## Status
+## Free-only revision on fix/chatbox
 
-**Unresolved.** The signed-in AI chat can still show `OpenRouter returned an
-invalid structured response.` The selected model is still
-`openai/gpt-oss-120b`; no model change has been made.
+The previous route parsed every answer as JSON. On a disposable SQLite
+board I replayed the incomplete response below twice, once for the initial
+request and once for its corrective retry.
+
+```text
+{"answer":"Current status is on track.","changes":
+```
+
+The original authenticated route returned HTTP 502 with
+`OpenRouter returned an invalid structured response.` and the board stayed
+unchanged. This reproduces the parser failure. The original paid model was
+not called. With the original request parameters, free Gemma returned
+HTTP 404 (no compatible endpoint) and free GLM returned HTTP 429.
+
+### Fix
+
+Chat now accepts plain text. Only native tool arguments go through card
+validation. The backend applies the entire batch in one transaction and
+confirms the number of actions. No corrective JSON retry is required.
+See [AI-RESPONSE.md](AI-RESPONSE.md).
+
+The selected model is `recursive/flint-v1.1:free`. The app sets maximum
+prompt, completion and request prices to zero and specifies no paid fallback.
+During selection, both free Gemma variants returned 429 and Nemotron
+Lightning created only one of two requested cards. Flint handled both.
+Free capacity can still be rate limited. A successful model response also
+cannot guarantee that the model understood every instruction.
+
+### Verification
+
+An initial Flint run gave the right Review count (1) and then contradicted
+it by saying Review was empty. The backend now supplies a summary computed
+from the actual board and asks for just that summary on concise status queries.
+
+The first run returned 20 HTTP 200 responses and matched the expected
+SQLite board after every turn, including three creates, two edits, three
+moves and two double creates. The contradictory answer prevents counting
+that run as a pass.
+
+The next run answered the exact question correctly six times. Example:
+
+> 8 cards total (Backlog: 2, Discovery: 1, In Progress: 2, Review: 1, Done: 2).
+
+All four follow-up questions about Review, Done, Discovery and Backlog
+matched the seeded board. Request 11 created Draft FAQ. Request 12
+(Test login) returned HTTP 502 during tool validation, before any write.
+The raw failed arguments were not captured. Both creations succeeded on
+repetition. The backend now retries malformed arguments once and requires
+the same ordered action names. This retry is covered by a mocked test.
+
+After the retry change the exact question again returned correct totals
+and Test login was created once in Backlog with empty details. Both
+requests succeeded on the first attempt. All successful live calls
+reported zero cost. OpenRouter reported 10 of 50 free requests left. A fresh 20/20 run is still pending. Automated checks
+passed (40 backend, 14 frontend, 10 mocked browser tests, lint, Docker build
+and health check).
+
+### Repeat after the free quota resets
+
+From the repository root with the current image built, run in PowerShell:
+
+```powershell
+docker compose run --rm --no-deps -v "${PWD}/backend/tests:/app/backend/tests:ro" app python -m tests.live_chat
+```
+
+The manual check uses a temporary database. It checks every saved board
+and prints the answers for factual review. Allow at least 20 free requests
+plus room for any retries.
+
+## Original incident (historical)
 
 ## User-visible problem
 
@@ -83,10 +150,3 @@ Prompt changes and changing from JSON Schema to JSON-object mode did not make
 the behavior reliable. Increasing `max_tokens` is not supported by the
 observed evidence: the malformed response used far fewer tokens than the
 limit.
-
-The current model/provider combination has not been shown to meet the live
-reliability requirement. The next decision is whether to select another model
-and verify it against the same status question plus create, edit, and move
-requests, or to choose a different response-generation design. No alternative
-model has been selected or tested yet. Part 10's implementation and mocked
-tests are complete, but its live AI reliability criterion remains unresolved.

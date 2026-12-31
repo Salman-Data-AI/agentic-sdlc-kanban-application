@@ -395,3 +395,37 @@ test("keeps chat beside the board on wide screens and in flow on narrow screens"
   expect(sidebar.x + sidebar.width).toBeLessThanOrEqual(390);
   expect(sidebar.y).toBeGreaterThan(firstColumn.y + firstColumn.height);
 });
+
+test("collapsing chat widens the board and preserves messages and drafts", async ({ page }) => {
+  await page.setViewportSize({ width: 1536, height: 900 });
+  configureAiChat(200, { answer: "Two cards are done.", board: cloneInitialBoard() });
+  await signIn(page);
+  const input = page.getByRole("textbox", { name: "Message the AI assistant" });
+  const column = page.getByTestId("column-col-backlog");
+  const width = () => column.evaluate((node) => node.clientWidth);
+  const initialWidth = await width();
+
+  await input.fill("How many are done?");
+  await page.getByRole("button", { name: "Send message" }).click();
+  const answer = page.getByText("Two cards are done.");
+  await expect(answer).toBeVisible();
+  await input.fill("What is next?");
+
+  const collapse = page.getByRole("button", { name: "Collapse board chat" });
+  const expand = page.getByRole("button", { name: "Expand board chat" });
+  await collapse.click();
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+  await expect(input).toBeHidden();
+  await expect.poll(width).toBeGreaterThan(initialWidth + 45);
+  await expand.press("Enter");
+  await expect(input).toHaveValue("What is next?");
+  await expect(answer).toBeVisible();
+  await expect.poll(width).toBe(initialWidth);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await collapse.click();
+  await expect(input).toBeHidden();
+  await expect(expand).toBeInViewport();
+  await expand.click();
+  await expect(input).toBeVisible();
+});

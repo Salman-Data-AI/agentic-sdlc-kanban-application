@@ -1,65 +1,32 @@
-# AI chat response contract
+# AI chat contract
 
-`POST /api/ai/chat` requires the signed-in user's session.
+`POST /api/ai/chat` requires a signed-in session. The request contains a
+`message` and up to 20 earlier `history` messages with role `user` or
+`assistant`. The backend supplies the signed-in user's board.
 
-The request contains the current `message` and up to 20 earlier `history`
-messages. History roles may be `user` or `assistant`; the backend supplies the
-authenticated user's current board separately. The request cannot select a
-user or board.
+A successful response contains `answer` and the server-confirmed `board`.
+Questions receive plain text from the model. No JSON envelope or tool call
+is required for an answer. Text alone cannot change the board.
 
-The model must return a strict JSON object:
+## Card actions
 
-```json
-{
-  "answer": "I added the task and moved the release card.",
-  "changes": [
-    {
-      "operation": "create",
-      "columnId": "col-backlog",
-      "title": "Review support feedback",
-      "details": "Group the latest customer reports."
-    },
-    {
-      "operation": "edit",
-      "cardId": "card-1",
-      "title": "Review release plan",
-      "details": "Confirm the rollout checklist."
-    },
-    {
-      "operation": "move",
-      "cardId": "card-2",
-      "columnId": "col-progress",
-      "position": 0
-    }
-  ]
-}
-```
+The backend sends native function definitions generated from its Pydantic
+models. A response can contain up to 20 calls.
 
-`changes` is always present; an empty array means the answer does not change
-the board. Supported operations are:
+| Function | Required arguments | Effect |
+| --- | --- | --- |
+| `create_card` | `columnId`, `title`, `details` | Append a card with a server-generated ID. |
+| `edit_card` | `cardId`, `title`, `details` | Replace the title and details. |
+| `move_card` | `cardId`, `columnId`, `position` | Insert at the zero-based index after removing the card. |
 
-- `create`: adds a card to the end of an existing column; the server assigns
-  its ID.
-- `edit`: replaces an existing card's title and details.
-- `move`: moves an existing card to an existing column at the zero-based
-  destination position, after removing it from its current position.
+The server validates arguments, references and positions against the user's
+board and applies the calls in order within one transaction. Unsupported
+actions, invalid references and truncated batches fail without saving changes.
+If argument validation fails, the server requests one replacement batch
+before any writes. It must have the same action names in the same order
+and pass validation, including checks for extra arguments. After a successful update, the backend reports the
+number of applied actions without a second model request.
 
-Changes are evaluated in order. The server validates the complete response and
-all references against the signed-in user's current board before writing any
-changes. If any operation is malformed, unsupported, or references an unknown
-card or column, the whole update is rejected. The model cannot delete cards,
-rename columns, or choose a user or board.
-
-A successful response contains the user-facing `answer` and the
-server-confirmed `board`. Provider failures and invalid model output do not
-mutate the board. If the first structured response is malformed, the backend
-retries once with a correction prompt; a second invalid response is reported
-as an error. Structured output uses OpenRouter's JSON Schema response format
-and requires provider routing to an endpoint that supports all request
-parameters.
-
-**Known reliability limitation:** With the current model/provider combination,
-the model can still return incomplete JSON after the retry, in which case the
-API returns an error and does not mutate the board. See
-[problem.md](./problem.md) for reproduction evidence, the retry behavior, and
-the unresolved model decision.
+Chat and connectivity use `recursive/flint-v1.1:free` with zero price caps
+and no paid fallback. Rate limits return HTTP 429. See [problem.md](problem.md)
+for the verification results.

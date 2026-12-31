@@ -7,8 +7,9 @@ FastAPI backend, and a SQLite database, packaged as one Docker container. The
 backend serves the statically exported frontend at `/`. Users sign in with the
 MVP credentials `user` / `password`. The database model supports multiple
 users, while each user has one board. An AI chat sidebar uses OpenRouter with
-`openai/gpt-oss-120b` to answer questions about the board and optionally
-propose card changes.
+`recursive/flint-v1.1:free` to answer questions and call card tools.
+Parts 8-10 record the original implementation. The approved free-only
+revision is documented in [problem.md](problem.md).
 
 Keep the implementation limited to these requirements. Preserve the existing
 frontend's visual direction and the supplied color palette. Keep
@@ -420,11 +421,10 @@ validation. Replaying the captured incomplete response followed by a live
 retry returned HTTP 200 and left the disposable board unchanged. The question
 and create-card flows pass against the live endpoint.
 
-**Known issue:** The user subsequently saw the same structured-response error.
-Repeated runs of the exact status question returned HTTP 502 for 2 of 4
-attempts; a retry can also fail. The model/provider reliability criterion is
-therefore not met. See [problem.md](./problem.md) for full evidence and the
-unresolved model decision.
+**Free-only revision:** The original JSON response requirement was removed.
+The new route passed six consecutive live status questions and the full
+automated suite. A complete live run after the latest tool validation
+change remains pending. See [problem.md](./problem.md).
 
 ## Completion
 
@@ -435,7 +435,7 @@ unresolved model decision.
 - [x] Final verification covers frontend, backend, and container integration;
   remaining platform-specific limitations are reported to the user.
 
-**Final verification:** Frontend lint, 14 frontend unit tests, the static
+**Original verification:** Frontend lint, 14 frontend unit tests, the static
 production build, 34 backend tests, and all 10 mocked Playwright tests against
 the Docker-served app passed. Live OpenRouter requests succeeded on some
 attempts but failed intermittently on others; the focused retry test passed,

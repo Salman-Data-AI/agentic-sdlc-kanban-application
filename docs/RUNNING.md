@@ -39,10 +39,9 @@ is retained.
   user's board and can apply validated card create, edit, and move operations.
   The board includes a responsive AI chat panel. See
   [AI-RESPONSE.md](./AI-RESPONSE.md) for the API request and response contract.
-- The current OpenRouter model can intermittently return incomplete
-  structured output. The backend retries once, then reports an error without
-  changing the board if the response is still invalid. See
-  [problem.md](./problem.md) for the known issue and evidence.
+- The app uses a free OpenRouter endpoint with no paid fallback. If the
+  provider is rate limited, try again later. Board contents and chat history
+  go to the provider, so use demo data. See [problem.md](./problem.md).
 - Column renames, card creation, editing, deletion, and drag-and-drop ordering
   are saved to SQLite and loaded again after a reload or signing out and back
   in.

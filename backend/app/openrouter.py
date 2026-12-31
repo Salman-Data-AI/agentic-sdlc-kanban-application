@@ -2,14 +2,34 @@ import os
 from typing import Literal, TypedDict
 
 import httpx
+from pydantic import BaseModel, Field, ValidationError
 
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions"
-OPENROUTER_MODEL = "openai/gpt-oss-120b"
+OPENROUTER_MODEL = "recursive/flint-v1.1:free"
 
 
 class OpenRouterMessage(TypedDict):
     role: Literal["system", "user", "assistant"]
     content: str
+
+
+class FunctionCall(BaseModel):
+    name: str
+    arguments: str
+
+
+class ToolCall(BaseModel):
+    type: Literal["function"]
+    function: FunctionCall
+
+
+class AssistantMessage(BaseModel):
+    content: str | None = None
+    tool_calls: list[ToolCall] | None = Field(default=None, max_length=20)
+
+    @property
+    def action_names(self) -> list[str]:
+        return [call.function.name for call in self.tool_calls or []]
 
 
 class OpenRouterError(Exception):
@@ -36,21 +56,24 @@ async def complete_text(
     api_key: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> str:
-    return await complete_chat(
+    message = await complete_chat(
         [{"role": "user", "content": prompt}],
         api_key=api_key,
         transport=transport,
     )
+    if not message.content or message.tool_calls:
+        raise OpenRouterProviderError("OpenRouter returned an invalid response")
+    return message.content
 
 
 async def complete_chat(
     messages: list[OpenRouterMessage],
     *,
-    response_format: dict[str, object] | None = None,
+    tools: list[dict[str, object]] | None = None,
     max_tokens: int = 512,
     api_key: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> str:
+) -> AssistantMessage:
     key = api_key or os.environ.get("OPENROUTER_API_KEY")
     if not key:
         raise OpenRouterConfigurationError(
@@ -60,12 +83,14 @@ async def complete_chat(
     request_body: dict[str, object] = {
         "model": OPENROUTER_MODEL,
         "messages": messages,
-        "reasoning": {"effort": "low"},
+        "provider": {
+            "require_parameters": True,
+            "max_price": {"prompt": 0, "completion": 0, "request": 0},
+        },
         "max_tokens": max_tokens,
     }
-    if response_format is not None:
-        request_body["response_format"] = response_format
-        request_body["provider"] = {"require_parameters": True}
+    if tools:
+        request_body["tools"] = tools
 
     try:
         async with httpx.AsyncClient(
@@ -105,14 +130,18 @@ async def complete_chat(
     choice = choices[0]
     if not isinstance(choice, dict):
         raise OpenRouterProviderError("OpenRouter returned an invalid response")
-    message = choice.get("message")
-    if not isinstance(message, dict):
+    if choice.get("finish_reason") == "length":
+        raise OpenRouterProviderError(
+            "OpenRouter response was truncated at the token limit"
+        )
+    if choice.get("finish_reason") not in ("stop", "tool_calls"):
+        raise OpenRouterProviderError("OpenRouter returned an incomplete response")
+    try:
+        message = AssistantMessage.model_validate(choice.get("message"))
+    except ValidationError as error:
+        raise OpenRouterProviderError("OpenRouter returned an invalid response") from error
+    if not message.tool_calls and (
+        choice["finish_reason"] == "tool_calls" or not (message.content or "").strip()
+    ):
         raise OpenRouterProviderError("OpenRouter returned an invalid response")
-    content = message.get("content")
-    if not isinstance(content, str):
-        if content is None and choice.get("finish_reason") == "length":
-            raise OpenRouterProviderError(
-                "OpenRouter response was truncated at the token limit"
-            )
-        raise OpenRouterProviderError("OpenRouter returned an invalid response")
-    return content
+    return message

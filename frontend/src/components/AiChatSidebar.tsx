@@ -71,7 +71,7 @@ export const AiChatSidebar = ({
     <aside
       aria-label="AI chat"
       aria-busy={isSending}
-      className="flex h-[min(560px,75vh)] min-h-[380px] flex-col overflow-hidden rounded-[32px] border border-[var(--stroke)] bg-white/90 shadow-[var(--shadow)] backdrop-blur 2xl:sticky 2xl:top-6 2xl:h-[calc(100vh-3rem)] 2xl:max-h-[900px] 2xl:min-h-[480px]"
+      className="flex h-[min(560px,75vh)] min-h-[380px] flex-col overflow-hidden rounded-[32px] border border-[var(--stroke)] bg-white/90 shadow-[var(--shadow)] backdrop-blur 2xl:h-[calc(100vh-3rem)] 2xl:max-h-[900px] 2xl:min-h-[480px]"
     >
       <header className="border-b border-[var(--stroke)] p-5">
         <p className="text-xs font-semibold uppercase tracking-[0.3em] text-[var(--primary-blue)]">
@@ -93,7 +93,8 @@ export const AiChatSidebar = ({
       >
         {messages.length === 0 && !pendingMessage && (
           <li className="my-auto rounded-2xl border border-dashed border-[var(--stroke)] p-4 text-center text-sm leading-6 text-[var(--gray-text)]">
-            Your board context stays private to this signed-in session.
+            Sending a message shares your board and chat with the AI provider.
+            Use demo data only.
           </li>
         )}
         {messages.map((message, index) => (
